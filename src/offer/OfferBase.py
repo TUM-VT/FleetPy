@@ -2,13 +2,13 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from copy import deepcopy
-from typing import Any, Dict, Sequence
+from typing import List, Optional, Sequence
 
-from src.offer.contracts.FleetState import FleetState, PlanRequestState, VehiclePlanState
-from src.offer.contracts.OfferResult import OfferBatchResult, OfferResult
+from src.offer.contracts.FleetState import FleetState, PlanRequestState, RequestId
+from src.offer.contracts.OfferResult import OfferResult, RequestStatus
 from src.offer.contracts.validation import (
-    validate_batch_context, validate_batch_data, validate_data,
-    validate_final_vehicle_plans, validate_offer_result, validate_operator_id,
+    is_request_id, validate_data, validate_fleet_state_data, validate_offer_result,
+    validate_operator_id, validate_request_data, validate_request_ids, validate_request_status,
 )
 
 
@@ -23,12 +23,13 @@ INPUT_PARAMETERS_OfferBase = {
 
 
 class OfferBase(ABC):
-    """Base class for independent offer calculation modules.
+    """Base interface for receiving requests and providing offer results.
 
-    The caller provides a fleet snapshot and handles the batch result. Subclasses
-    must construct an isolated working state and implement the single-request
-    calculation and provisional state updates. Provisional plans are not
-    communicated to users or assigned to live vehicles by this class.
+    Implementations choose when to calculate and publish offers, how to select
+    a fleet state, and whether their local working state changes between requests.
+    The public methods validate and copy handover data; implementations must
+    keep their internal working state isolated. The module neither communicates
+    with users nor assigns plans to live vehicles.
     """
 
     def __init__(self, op_id: int):
@@ -38,73 +39,106 @@ class OfferBase(ABC):
         validate_operator_id(op_id)
         self.op_id = op_id
 
-    def compute_offers(self, fleet_state: FleetState, prqs: Sequence[PlanRequestState]) -> OfferBatchResult:
-        """Calculate offers in input order using provisional assignments.
+    def receive_fleet_state(self, fleet_state: FleetState) -> None:
+        """Receive a fleet-state snapshot for this operator.
 
-        :param fleet_state: Initial state for the operator and simulation time.
-        :param prqs: Ordered operator-specific planning request value records.
-        :return: Results for all requests and the final provisional plans.
+        Implementations define how a state is selected for each calculation.
+        A state already used by an in-progress calculation must not be silently
+        replaced by a later snapshot. Handover data must be independent of the
+        caller's live and mutable state.
 
-        A successful offer must include a candidate plan, which is applied to
-        the local working state before the next request. A rejection does not
-        add a provisional assignment. Technical errors propagate and no batch
-        result is returned. Inputs and outputs are checked for supported data
-        values, then copied at the handover boundary. The caller must keep inputs
-        stable while they are validated and copied. Subclasses must isolate the
-        working state. Routing access and offer guarantees remain to be defined.
+        :param fleet_state: Fleet state and its capture-time information.
         """
-        prqs = validate_batch_data(fleet_state, prqs)
-        # A caller must provide a consistent cut while these copies are made.
-        fleet_state = deepcopy(fleet_state)
-        prqs = deepcopy(prqs)
-        vehicle_ids, request_ids = validate_batch_context(fleet_state, prqs, self.op_id)
-        sim_time = fleet_state.sim_time
-        snapshot_id = fleet_state.snapshot_id
+        validate_fleet_state_data(fleet_state, self.op_id)
+        self._receive_fleet_state(deepcopy(fleet_state))
 
-        if not prqs:
-            return OfferBatchResult(self.op_id, sim_time, snapshot_id, [], {})
+    def receive_requests(self, prqs: Sequence[PlanRequestState], sim_time: float) -> None:
+        """Receive one or more planning requests in the supplied order.
 
-        working_state = self._create_working_state(fleet_state)
-        offer_results = []
-        for prq, rid_struct in zip(prqs, request_ids):
-            result = self._compute_offer(prq, working_state)
-            validate_offer_result(result, rid_struct, self.op_id, vehicle_ids)
-            declined = result.offer.offered_waiting_time is None
+        A single request can be submitted in a sequence of length one. The
+        implementation may calculate synchronously or queue requests for later;
+        receipt alone does not guarantee that a result is ready or published.
 
-            # Preserve the result at this step before later provisional updates.
-            offer_results.append(deepcopy(result))
-            if not declined:
-                self._update_working_state(prq, result, working_state)
-
-        final_vehicle_plans = self._get_final_vehicle_plans(working_state)
-        validate_final_vehicle_plans(final_vehicle_plans, vehicle_ids)
-        final_vehicle_plans = deepcopy(final_vehicle_plans)
-        batch_result = OfferBatchResult(self.op_id, sim_time, snapshot_id, offer_results, final_vehicle_plans)
-        validate_data(batch_result)
-        return batch_result
-
-    @abstractmethod
-    def _create_working_state(self, fleet_state: FleetState) -> Any:
-        """Create a working state isolated from the supplied fleet snapshot."""
-        raise NotImplementedError
-
-    @abstractmethod
-    def _compute_offer(self, prq: PlanRequestState, working_state: Any) -> OfferResult:
-        """Calculate one offer without adding a provisional assignment.
-
-        Implementations may use local caches that do not change subsequent
-        results, but must not add a provisional assignment or otherwise change
-        the state seen by later requests. They must not change live FleetControl
-        or simulation objects. The base class does not roll back hook mutations.
+        :param prqs: Operator-specific planning request value records.
+        :param sim_time: Simulation time when the requests are submitted.
         """
+        if type(sim_time) not in (int, float):
+            raise TypeError("Request simulation time must be a number")
+        prqs = validate_request_data(prqs)
+        self._receive_requests(deepcopy(prqs), sim_time)
+
+    def time_trigger(self, sim_time: float) -> None:
+        """Notify the module of a simulation-time event.
+
+        An implementation may use this event to initiate or publish work. The
+        default does nothing; a time event does not imply that asynchronous work
+        has completed.
+
+        :param sim_time: Current simulation time.
+        """
+        pass
+
+    def collect_offers(
+        self, rid_structs: Optional[Sequence[RequestId]] = None
+    ) -> List[OfferResult]:
+        """Return published results without consuming or clearing them.
+
+        Repeated queries can read the same current results. When identifiers are
+        supplied, only published results for those requests are returned; None
+        requests all currently published results. An absent result is not a
+        rejection. Each result must identify the fleet-state source actually
+        used for its calculation when a fleet state was used. Implementations
+        must return data records isolated from their mutable internal state.
+        A single string or tuple request ID must be wrapped in a sequence, for
+        example ``[rid_struct]``, rather than passed as the sequence itself.
+
+        :param rid_structs: Optional planning request identifiers to query.
+        :return: Published offer or rejection results, possibly an empty list.
+        """
+        if rid_structs is not None:
+            rid_structs = validate_request_ids(rid_structs)
+        results = list(self._collect_offers(deepcopy(rid_structs)))
+        validate_data(results)
+        for result in results:
+            if type(result) is not OfferResult:
+                raise TypeError("Published results must be OfferResult records")
+            validate_offer_result(result, result.rid_struct, self.op_id)
+            if rid_structs is not None and result.rid_struct not in rid_structs:
+                raise ValueError("Published result was not requested")
+        return deepcopy(results)
+
+    def get_request_status(self, rid_struct: RequestId) -> RequestStatus:
+        """Return the current status of one planning request.
+
+        An implementation distinguishes an unknown or pending request from a
+        published service rejection and from a technical calculation failure.
+        Status queries must not consume results or expose live mutable objects.
+
+        :param rid_struct: Planning request identifier.
+        :return: Request status as an independent data record.
+        """
+        if not is_request_id(rid_struct):
+            raise TypeError("Unsupported planning request identifier")
+        status = self._get_request_status(deepcopy(rid_struct))
+        validate_request_status(status, rid_struct)
+        return deepcopy(status)
+
+    @abstractmethod
+    def _receive_fleet_state(self, fleet_state: FleetState) -> None:
+        """Handle a validated copy of the fleet state."""
         raise NotImplementedError
 
     @abstractmethod
-    def _update_working_state(self, prq: PlanRequestState, result: OfferResult, working_state: Any) -> None:
-        """Add a successful provisional result to the local working state."""
+    def _receive_requests(self, prqs: Sequence[PlanRequestState], sim_time: float) -> None:
+        """Handle validated copies of planning requests."""
         raise NotImplementedError
 
     @abstractmethod
-    def _get_final_vehicle_plans(self, working_state: Any) -> Dict[int, VehiclePlanState]:
-        """Return changed provisional plans after all requests are processed."""
+    def _collect_offers(self, rid_structs: Optional[Sequence[RequestId]] = None) -> List[OfferResult]:
+        """Return currently published results without consuming them."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def _get_request_status(self, rid_struct: RequestId) -> RequestStatus:
+        """Return the current lifecycle status of a planning request."""
         raise NotImplementedError

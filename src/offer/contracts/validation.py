@@ -6,13 +6,13 @@ from src.offer.contracts.FleetState import (
     FleetState, PlanRequestState, PlanStopState, TravellerOfferState,
     VehiclePlanState, VehicleRequestState, VehicleRouteLegState, VehicleState,
 )
-from src.offer.contracts.OfferResult import OfferBatchResult, OfferResult
+from src.offer.contracts.OfferResult import OfferBatchResult, OfferResult, RequestStatus
 
 
 _RECORD_TYPES = (
     FleetState, PlanRequestState, PlanStopState, TravellerOfferState,
     VehiclePlanState, VehicleRequestState, VehicleRouteLegState, VehicleState,
-    OfferBatchResult, OfferResult,
+    OfferBatchResult, OfferResult, RequestStatus,
 )
 _SCALAR_TYPES = (type(None), bool, int, float, str)
 
@@ -71,6 +71,49 @@ def validate_operator_id(op_id):
         raise TypeError("Operator ID must be an integer")
 
 
+def validate_fleet_state_data(fleet_state, op_id):
+    """Check the data boundary and metadata of a supplied fleet state.
+
+    Individual implementations decide which vehicle and plan details are
+    required; this common check does not require a particular state strategy.
+    """
+    if type(fleet_state) is not FleetState:
+        raise TypeError("Fleet state must be a FleetState value record")
+    validate_data(fleet_state)
+    if type(fleet_state.op_id) is not int or fleet_state.op_id != op_id:
+        raise ValueError("Fleet state operator does not match offer module operator")
+    if type(fleet_state.sim_time) not in (int, float):
+        raise TypeError("Fleet state simulation time must be a number")
+    if fleet_state.snapshot_id is not None and type(fleet_state.snapshot_id) is not str:
+        raise TypeError("Fleet state snapshot ID must be a string or None")
+
+
+def validate_request_data(prqs):
+    """Check planning request records without imposing a processing policy."""
+    prqs = list(prqs)
+    if any(type(prq) is not PlanRequestState for prq in prqs):
+        raise TypeError("Requests must be PlanRequestState value records")
+    validate_data(prqs)
+    for prq in prqs:
+        if not is_request_id(prq.rid_struct) or not is_request_id(prq.rid) or (
+            prq.sub_rid_struct is not None and not is_request_id(prq.sub_rid_struct)
+        ):
+            raise TypeError("Unsupported planning request identity")
+        if prq.rid_struct != (prq.sub_rid_struct or prq.rid):
+            raise ValueError("Planning request identifiers are inconsistent")
+    return prqs
+
+
+def validate_request_ids(rid_structs):
+    """Return query identifiers as a list, preserving order and ID types."""
+    if isinstance(rid_structs, (str, bytes, bytearray)):
+        raise TypeError("Request identifiers must be supplied as a sequence of IDs")
+    rid_structs = list(rid_structs)
+    if any(not is_request_id(rid) for rid in rid_structs):
+        raise TypeError("Unsupported planning request identifier")
+    return rid_structs
+
+
 def validate_batch_data(fleet_state, prqs):
     """Validate handover value types and return the requests as a list.
 
@@ -127,8 +170,8 @@ def validate_batch_context(fleet_state, prqs, op_id):
     return vehicle_ids, request_ids
 
 
-def validate_offer_result(result, rid_struct, op_id, vehicle_ids):
-    """Check one result against its request and the input fleet snapshot."""
+def validate_offer_result(result, rid_struct, op_id, vehicle_ids=None, require_vehicle_plan=False):
+    """Check one result; vehicle plans are optional unless a strategy requires one."""
     if type(result) is not OfferResult or type(result.offer) is not TravellerOfferState:
         raise TypeError("Offer calculation must return an OfferResult with TravellerOfferState")
     validate_data(result)
@@ -138,14 +181,34 @@ def validate_offer_result(result, rid_struct, op_id, vehicle_ids):
         raise ValueError("Offer result operator does not match offer module operator")
     if result.offer.offered_waiting_time is not None and type(result.offer.offered_waiting_time) not in (int, float):
         raise TypeError("Offered waiting time must be a number or None")
+    if result.snapshot_id is not None and type(result.snapshot_id) is not str:
+        raise TypeError("Offer result snapshot ID must be a string or None")
+    if result.fleet_state_time is not None and type(result.fleet_state_time) not in (int, float):
+        raise TypeError("Offer result fleet state time must be a number or None")
+    if result.offer_id is not None and type(result.offer_id) is not str:
+        raise TypeError("Offer result ID must be a string or None")
     if result.vehicle_plan is not None and type(result.vehicle_plan) is not VehiclePlanState:
         raise TypeError("Candidate vehicle plan must be a VehiclePlanState value record")
     if result.vehicle_plan is not None and (
-        type(result.vehicle_plan.vid) is not int or result.vehicle_plan.vid not in vehicle_ids
+        type(result.vehicle_plan.vid) is not int
+        or (vehicle_ids is not None and result.vehicle_plan.vid not in vehicle_ids)
     ):
         raise ValueError("Candidate vehicle plan does not belong to the fleet snapshot")
-    if result.offer.offered_waiting_time is not None and result.vehicle_plan is None:
+    if require_vehicle_plan and result.offer.offered_waiting_time is not None and result.vehicle_plan is None:
         raise ValueError("A successful offer requires a provisional vehicle plan")
+
+
+def validate_request_status(request_status, rid_struct):
+    """Check a request lifecycle status returned at the module boundary."""
+    if type(request_status) is not RequestStatus:
+        raise TypeError("Request status must be a RequestStatus value record")
+    validate_data(request_status)
+    if not is_request_id(request_status.rid_struct) or request_status.rid_struct != rid_struct:
+        raise ValueError("Request status does not match its planning request")
+    if request_status.status not in ("unknown", "pending", "ready", "failed", "cancelled"):
+        raise ValueError("Unsupported request status")
+    if request_status.error is not None and type(request_status.error) is not str:
+        raise TypeError("Request status error must be a string or None")
 
 
 def validate_final_vehicle_plans(final_vehicle_plans, vehicle_ids):
