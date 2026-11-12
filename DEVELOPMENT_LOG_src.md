@@ -1,10 +1,17 @@
-# Development Log
+# Development Log: Source Changes
 
-This document records modifications under `src/`, including implementation
-notes, equations, interfaces, preprocessing utilities, and source documentation.
-Entries are organized by source file and describe the current implementation.
-When source behavior changes, update the corresponding entry and equations.
-Use function names as stable references.
+This is the current source-scoped development record. It contains only
+modifications within `src/` outside the preprocessing tree, including the
+runtime source documentation. It does not contain experiment configurations,
+input-data processing, analysis scripts, result exports, or local account work.
+
+Before changing an in-scope source file, read this record and the relevant
+source. Read `DEVELOPMENT_LOG.md` as well when the task also affects other
+project areas. After such a source change, update the matching implementation
+entry here and its current-source copy in the complete development log.
+
+Descriptions below represent current code. Function names are stable
+references; historical line numbers and old snapshots are not authoritative.
 
 ## `src/FleetSimulationBase.py`
 
@@ -384,6 +391,16 @@ are in seconds; PT minutes are converted explicitly. Monetary inputs,
 including MoD/PT fares, PV distance cost, parking, and tolls, share the currency
 unit used by `beta_money`. `log_alpha` is a separate Logit scale factor.
 
+### Additional request models
+
+- `BasicRequestDeclineToPV` extends `BasicRequest` with a private-vehicle
+  fallback when the normal MoD decision rejects the offered service.
+- `PTUtilityRequest` evaluates its PT alternative from `tt_pt` in minutes,
+  `mode_choice_asc_pt`, and `alpha_t_P`, and compares it with non-declined
+  MoD offers using waiting, driving time, and fare. The chosen MoD offer's
+  toll remains separately recorded. This earlier maximum-utility model is
+  distinct from the MNL utilities and scale described above.
+
 ## `src/demand/demand.py`
 
 ### Optional background-PV demand
@@ -468,207 +485,19 @@ unit used by `beta_money`. `log_alpha` is a separate Logit scale factor.
 - Global ASCs follow `mode_choice_asc_<mode>` for `pv`, `bike`, `pt`,
   `mod`, and `walk`; no distance-based ASC key is used.
 
-## `src/preprocessing/demand/replicate_demand.py`
-
-### Demand replication for real mode-choice events
-
-- The CLI accepts one demand CSV or a demand directory. Default output is a
-  sibling `<input_stem>_<copies>.csv` for a file or
-  `<input_name>_<copies>` for a directory.
-- Directory processing preserves auxiliary files and transforms request CSVs
-  containing `rq_time`. `--output-path` selects the output explicitly;
-  `--output-dir` remains an alias.
-- A row whose numeric `rq_pv` is one remains once. Every other row, including
-  missing/blank markers, produces exactly `copies` real request events.
-  `--copies 3` therefore means three total events.
-- Output is sorted by numeric `rq_time`, preserving original row order for
-  ties and adjacency of each row's replicas.
-- `request_id` is regenerated contiguously from zero or `--id-start` to
-  avoid collisions in request handling and result recording.
-
-## `src/preprocessing/demand/jitter_replicated_demand.py`
-
-### Reproducible request-time jitter
-
-- By default, the CLI reads groups of five identical replicated requests.
-  The first copy retains its original `rq_time`; the remaining four receive
-  distinct integer delays sampled uniformly without replacement from 60--300
-  seconds using default seed `42`, assigned in ascending order.
-- Output is globally sorted by `rq_time` and receives contiguous zero-based
-  `request_id` values. All other fields remain unchanged.
-- Validation checks the input schema, complete five-row groups, identical
-  group payloads, and ascending source times. Group size, delay bounds, and
-  seed are configurable through CLI arguments.
-- A bounded heap performs the global merge without loading all demand into
-  memory.
-- The output and `.partial` paths are protected against accidental overwrite.
-  `--overwrite` replaces a completed output atomically and preserves the
-  existing file if generation fails.
-- `--validate-only` reproduces and compares the full expected output stream
-  without changing either file.
-
-## `src/preprocessing/demand/build_mfd_exogenous_profile.py`
-
-### Fixed MFD exogenous profile generation
-
-- The utility resides under `src/preprocessing/demand/` and resolves default
-  input, zone, and network paths from the repository root.
-- Its default output is `mfd_exogenous_density_5x_wrq2.csv` beside the script.
-  `--output-file` selects another path; replacement requires `--overwrite`.
-- It reads `pv_vehicle_count` from a no-MoD baseline
-  `zone_speed_timeseries.csv`, validates a complete 30-second grid, applies
-  a centered 60-sample (30-minute) rolling mean, and converts counts to density
-  using directed source-zone road lengths.
-- Each zone is normalized by its smoothed daily peak and sampled at
-  five-minute knots from 0 through 86400 seconds.
-- Default zone scale factors are
-  `{0: 20.0, 1: 24.0, 2: 38, 3: 20.0, 4: 20.0}`.
-  Zone 5 is omitted because it has no MFD.
-  `--zone-scale ZONE=SCALE` supports per-zone calibration.
-
-## `src/preprocessing/networks/create_node_from_csv.py`
-
-### Node table creation from trip coordinates
-
-- The CLI reads `origin_x`, `origin_y`, `destination_x`, and
-  `destination_y` from a trip CSV and writes `node_info.csv` beside the
-  script by default.
-- Output fields are `node_index`, `is_stop_only`, `source_node_id`,
-  `pos_x`, and `pos_y`. Indices start at zero, `is_stop_only=False`,
-  and `source_node_id` is blank.
-- Origins and destinations are processed in input row order and deduplicated
-  together using exactly matching coordinate text, including trailing zeroes.
-  Original coordinate strings retain precision and whitespace.
-- Comma, semicolon, and tab delimiters are detected. Missing, non-numeric, or
-  non-finite coordinates raise row-specific errors.
-
-## `src/preprocessing/networks/remove_point_outsite_zone.py`
-
-### Municipality point filtering
-
-- The CLI retains points within at least one Polygon or MultiPolygon feature
-  of a zone GeoJSON, including exterior boundaries.
-- Output is written atomically and existing destinations require
-  `--overwrite`.
-- Default input/output names are `node_Oberbayern.geojson` and
-  `node_upperbavaria_inside_munich_municipalities.geojson`; the default zone
-  boundary is the Munich municipality polygon definition.
-- Default membership uses `pos_x` and `pos_y` in EPSG:32632 because the
-  supplied node geometry is EPSG:3857 and the zone polygons are EPSG:32632.
-  `--geometry-coordinates` supports inputs whose geometry CRS matches.
-- The implementation uses the Python standard library, validates
-  FeatureCollections and coordinates, supports polygon holes, and preserves
-  retained feature attributes and the point collection's original CRS.
-
-## `src/preprocessing/networks/find_rq_inside_munich.py`
-
-### Munich request filtering and optional endpoint-node output
-
-- The CLI retains trips only when both origin and destination coordinate pairs
-  match reference-node coordinates.
-- Matching uses validated `Decimal` coordinates and a spatial grid with
-  default absolute x/y tolerance `0.000001` metres, configurable through
-  `--coordinate-tolerance-m`.
-- Current defaults are `node_info_muechen.csv` for reference nodes and
-  `rq_muechen.csv` for output.
-- `euclidean_distance` is required; trips with validated numeric distance
-  exactly zero are excluded.
-- Output preserves every input trip field, prepends regenerated
-  `request_id` and `rq_time` from `departure_time`, sorts by numeric
-  departure time with stable ties, and assigns contiguous IDs from zero.
-- Comma, tab, and semicolon delimiters are detected. Existing outputs require
-  `--overwrite`.
-- `--node-trip-file` optionally writes deduplicated retained endpoint
-  coordinates in sorted request order, with fields `node_index`,
-  `is_stop_only=False`, blank `source_node_id`, `pos_x`, and `pos_y`.
-  Its path must differ from `--output-file`. A trip-only run creates no
-  endpoint-node CSV.
-
-## `src/preprocessing/networks/add_nearest_aimsum_node.py`
-
-### AIMSUM nearest-node annotation
-
-- The CLI copies `node_trip_nonzero_euclidean.csv` to
-  `node_trip_nonzero_euclidean_with_aimsum_index.csv` by default, preserving
-  existing fields and appending `aimsum_pos_x`, `aimsum_pos_y`, and
-  `aimsum_node_index`.
-- Values come from the closest `(pos_x, pos_y)` row of `node_AIMSUM.csv`
-  using Euclidean distance in projected-coordinate units.
-- A balanced two-dimensional k-d tree supports exact nearest-neighbor lookup;
-  equal distances select the first reference-node row.
-- Required fields and finite coordinates are validated. Input delimiters are
-  detected among comma, tab, and semicolon.
-- Output is atomic and existing destinations require `--overwrite`.
-
-## `src/preprocessing/networks/create_aimsum_gtfs_demand.py`
-
-### AIMSUM request conversion with rail-GTFS attributes
-
-- The CLI streams `rq_muechen_nonzero_euclidean.csv`, maps exact origin and
-  destination coordinates through
-  `node_trip_nonzero_euclidean_with_aimsum_index.csv`, and writes
-  `rq_muechen_nonzero_euclidean_aimsum.csv`.
-- Output fields are `request_id`, `rq_time`, `start`, `end`,
-  `gtfs_total_duration_min`, and `nr_transfers`. IDs are regenerated from
-  zero in source-row order. Unavailable rail routes have blank GTFS fields.
-- The converter reuses the rail-GTFS preprocessor, selecting active services
-  for the configured service date and Tram/S-Bahn, U-Bahn, and Regionalbahn
-  routes. Defaults include a 1000 m access/egress radius, 1.4 m/s walking speed,
-  and a 120 s transfer buffer.
-- Mappings and coordinates are validated. Requests are processed sequentially
-  without loading the complete source into memory, and protected output is
-  written atomically.
-
-## `src/preprocessing/pubtrans/add_rail_gtfs_to_demand.py`
-
-### PT demand-column schema and accelerated routing
-
-- `RailGTFSODTravelTimePreprocessor.augment_demand` writes `tt_pt` in
-  minutes and `transfer` as the transfer count, matching the MNL input schema.
-- `RailGTFSODTravelTimePreprocessor.compute_request` uses an optional
-  Numba-compiled connection-scan implementation when Numba is available.
-  Otherwise it retains the Python implementation.
-- Both paths preserve earliest-arrival selection and prefer fewer transfers
-  for equal arrival times.
-
-## `src/preprocessing/zones/add_zone_info_to_nodes_geojson.py`
-
-### Zone attributes for node inspection
-
-- The CLI joins `node_zone_info.csv` to `nodes_all_infos.geojson` by
-  `node_index`, retaining geometry and existing attributes while adding
-  integer `zone_id` and `is_centroid` fields.
-- It validates required fields and a zone assignment for every input node
-  before writing output.
-- The primary zone uses the first CSV row, matching `ZoneSystem`.
-  Boundary nodes with multiple zone rows additionally receive a
-  semicolon-separated `zone_id_candidates` field.
-
-## `src/preprocessing/zones/build_zone_tariff_schedule.py`
-
-### Tariff schedule generation
-
-- The CLI converts active MFD parameters into a fixed table of tariff ranges
-  for time-of-day and MFD-speed pricing.
-- An optional untolled-route distance summary with
-  `zone_id,mean_in_zone_distance_m` converts distance rates into comparable
-  cordon fees.
-- Generated MFD-speed rows describe ranges rather than a reference speed
-  trajectory. Runtime pricing selects a range using the routing layer's
-  existing MFD speed snapshot.
-
 ## `src/README.md`
 
-### Source-change overview
+### Source-change overview and development-log references
 
-- The English overview describes runtime source changes relative to the
-  branch's upstream base and intentionally excludes preprocessing utilities.
-- It covers runtime update order, static/dynamic MFD modes, zonal traffic,
+- The English overview describes the runtime extensions relative to the
+  branch's upstream base: network updates, MFD modes, traffic accounting,
   representative weights, multimodal choice, road pricing, destination
-  gating, evaluation outputs, configuration interfaces, compatibility, and
-  responsibilities of the modified source areas.
-- Static-mode documentation describes the fixed MFD free-flow reference and
-  fallback base-edge travel times.
+  gating, evaluation, and configuration interfaces.
+- Static-mode documentation describes fixed MFD free-flow travel times and
+  fallback base travel times for zones without an MFD.
+- Detailed current runtime records are in `DEVELOPMENT_LOG_src.md`; complete
+  project modifications and historical validation are in `DEVELOPMENT_LOG.md`.
+  The removed source-directory development log is no longer a reading target.
 
 ## `src/DEVELOPMENT_LOG.md`
 
@@ -682,10 +511,56 @@ unit used by `beta_money`. `log_alpha` is a separate Logit scale factor.
 
 ### FleetPy-local documentation style
 
-- Comments and docstrings in the modified Python source files, including
-  preprocessing utilities, were normalized to their module-local conventions.
-- FleetPy methods use the `This method ...` form; standalone preprocessing
-  helpers use `This script/function/class ...`.
-- Section separators and ordinary block comments follow neighboring code.
-  Tool directives such as `# noqa: E402` are preserved.
-- These documentation edits do not change executable statements.
+- Comments and docstrings in the modified runtime Python source files follow
+  their module-local conventions. FleetPy methods use the `This method ...`
+  form, and section separators match neighboring code.
+- Tool directives such as `# noqa: E402` remain intact. These documentation
+  changes do not alter executable statements.
+
+## `src/infra/Zoning.py`
+
+### Stable zone lookup and generic MFD interface
+
+- `ZoneSystem` builds `node_zone_lookup` using the first row for each node.
+  Nodes assigned to multiple distinct zones produce a warning; ordinary
+  node-to-zone queries consistently return the first assignment.
+- `get_zone_from_node` returns that scalar lookup value, or `-1` if absent.
+  `get_zone_from_pos` uses the origin node of the supplied position.
+- The base `get_mfd_average_speed` interface returns `None`, preserving
+  original edge travel times until a concrete zone system supplies an MFD.
+  Implemented MFD speeds must use network distance units per second.
+
+## `src/fleetctrl/FleetControlBase.py`
+
+### Generic request toll estimate
+
+- `_estimate_request_road_toll(sim_time, prq)` queries the best direct
+  passenger route and calls the attached zone system's generic
+  `get_route_toll_cost`. The returned amount is an integer number of cents.
+- Missing zoning, a missing toll interface, or an empty route yields zero.
+- This estimates the passenger's direct-route toll rather than a pooled
+  vehicle's realized detour toll. Scheduled PV-only pricing clears generic
+  MoD coefficients, so that policy does not add a regulatory charge to MoD.
+
+## `src/fleetctrl/BrokerAndExchangeFleetControl.py`, `src/fleetctrl/RPPFleetControl.py`, `src/fleetctrl/RidePoolingBatchAssignmentFleetcontrol.py`, `src/fleetctrl/RidePoolingBatchOptimizationFleetControlBase.py`, `src/fleetctrl/SemiOnDemandBatchAssignmentFleetcontrol.py`, and `src/fleetctrl/SoDZonalBatchAssignmentFleetcontrol.py`
+
+### Toll-aware offers in supported fleet controllers
+
+- Accepted offers add `_estimate_request_road_toll` to their existing fare
+  calculation and retain the same amount separately under `G_OFFER_TOLL`.
+- Existing additional offer attributes, including vehicle IDs, pickup
+  intervals, walking distances, additional VMT, and zone information, are
+  retained. Declined offers use the existing rejection paths.
+- `PoolingIRSOnly` uses the same estimate and separate toll field in its
+  accepted offers in addition to its network-refresh and gating behavior.
+
+## `src/misc/init_modules.py`
+
+### Request-model registration
+
+- `get_src_request_modules` registers `BasicRequestDeclineToPV`,
+  `PTUtilityRequest`, and `MultinomialLogitRequest` from
+  `src/demand/TravelerModels.py`, making them selectable by configuration.
+- `BasicRequestDeclineToPV` supplies the PV fallback for declined MoD offers.
+  `PTUtilityRequest` is the earlier maximum-utility PT-versus-MoD model;
+  `MultinomialLogitRequest` is the five-mode stochastic choice model.
