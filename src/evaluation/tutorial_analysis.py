@@ -81,7 +81,7 @@ def analyze_user_stats(results_dir):
 
     # Calculate wait time statistics
     wait_times = user_stats['pickup_time_min'] - user_stats['rq_time_min']
-    stats = wait_times.describe() / 60
+    stats = wait_times.describe()
 
     return fig, stats
 

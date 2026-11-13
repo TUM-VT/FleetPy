@@ -13,15 +13,27 @@ entry here and its current-source copy in the complete development log.
 Descriptions below represent current code. Function names are stable
 references; historical line numbers and old snapshots are not authoritative.
 
+## `src/misc/config.py`
+
+### Shared network-mode normalization
+
+- `normalize_network_mode` resolves absent, null, blank and case-insensitive
+  `None`/`none` values to `none`. Explicit `static` and `dynamic_mfd` remain
+  supported; unknown values fail validation.
+- Simulation startup, routing, zoning, pricing and Alonso-Mora workers use
+  this shared parser. The default is native network-file behavior.
+
 ## `src/FleetSimulationBase.py`
 
 ### Network mode and initialization
 
-- The scenario input `network_mode` accepts `static` or `dynamic_mfd` and
-  defaults to `dynamic_mfd`. Initialization validates the mode and stores it
+- The scenario input `network_mode` accepts `none`, `static` or `dynamic_mfd`
+  and defaults to `none`. Initialization validates the mode and stores it
   explicitly in the result configuration.
 - Static mode rejects an explicitly configured `nw_dynamic_f` and a scheduled
   `mfd_speed` road-pricing tariff.
+- Native mode rejects MFD-dependent pricing while retaining ordinary fixed
+  and time-of-day pricing. Existing explicit scenario modes keep their values.
 - After attaching the zone system, initialization calls
   `initialize_static_travel_times` before initializing routing consumers.
   MFD-zone edges receive fixed free-flow travel times; other edges retain
@@ -62,9 +74,17 @@ references; historical line numbers and old snapshots are not authoritative.
 
 ## `src/routing/NetworkBasic.py`
 
-### Static and dynamic network modes
+### Native, static and dynamic network modes
 
-- `set_network_mode` validates `static` or `dynamic_mfd`. Static mode rejects
+- `set_network_mode` validates `none`, `static` or `dynamic_mfd`. Routing
+  defaults to `none`, which reads the selected network's base and native
+  time-dependent travel-time inputs without applying MFD equations.
+- `_update_file_network_state` advances PV queues and traffic counts before
+  loading due TT files or factors. It then refreshes zone queue speeds from
+  `sum(distance) / sum(effective_edge_tt)`, including the current factor,
+  without changing individual edge times. Python/C++ routing updates and
+  route-cache invalidation retain their native file-loading behavior.
+- Static mode rejects
   an explicit dynamics file, clears automatically discovered time-dependent
   TT sources, and removes any active scalar travel-time factor.
 - `initialize_static_travel_times` evaluates each configured MFD at zero
@@ -153,7 +173,7 @@ references; historical line numbers and old snapshots are not authoritative.
 ### Zone-speed result time series
 
 - `_record_zone_speed_snapshot` records the traffic state of every mapped
-  zone after a dynamic edge update or static traffic-state update. A repeated
+  zone after a native-file, dynamic-MFD or static traffic-state update. A repeated
   update at the same simulation time replaces the earlier snapshot.
 - `write_zone_speed_timeseries` exports `simulation_time`, `zone_id`,
   `vehicle_count`, `sampled_pv_vehicle_count`, `pv_vehicle_count`,
@@ -166,6 +186,11 @@ references; historical line numbers and old snapshots are not authoritative.
   a zone without an available speed has blank speed values.
 - Static snapshots distinguish `static_mfd_free_flow` from
   `static_base_tt` for fallback zones.
+- Native snapshots distinguish `network_base_tt` from `network_file_tt`.
+  All three modes use the same weighted PV, weighted moving MoD and optional
+  exogenous components, output columns and sampling behavior. Exogenous
+  counts do not affect native TT or queue speeds. No native snapshot is
+  exposed as an MFD speed.
 
 ### Supporting routing and position changes
 
@@ -184,6 +209,7 @@ references; historical line numbers and old snapshots are not authoritative.
 | Static MFD edge TT | `initialize_static_travel_times` | `tt_e = distance_e / (v_free,z / 3.6)` | Fixes MFD-zone edges at free flow. |
 | Dynamic edge TT | `_update_dynamic_edge_travel_times`; `_get_mfd_section_infos` | `tt_e = distance_e / speed_z` | Uses the current MFD speed. |
 | Non-MFD PV queue speed | `_compute_fixed_zone_queue_speeds` | `speed_z,base = sum(d_e) / sum(tt_e)` | Advances PV while preserving individual edge TTs. |
+| Native PV queue speed | `_compute_fixed_zone_queue_speeds` | `speed_z,file = sum(d_e) / sum(tt_effective,e)` | Refreshes queue speeds after native file/factor updates. |
 | TT equality tolerance | `_set_edge_tt` | `abs(tt_old - tt_new) <= 1e-9 * max(1, abs(tt_old), abs(tt_new))` | Avoids redundant writes and cache resets. |
 | PV queue progress | `_advance_zone_priority_queue_state` | `z_t = z_last + (t - t_last) * v` | Advances the zone's shared distance progress. |
 | Active PV count | `_get_zone_priority_queue_active_count` | `N_PV,z = max(E_z - G_z, 0)` | Counts weighted active PV segments. |
@@ -214,13 +240,18 @@ distance units per second so that `distance / speed` produces seconds.
 - The C++ routing backend receives changed edge travel times through the
   routing update hook, including the one-time static free-flow initialization.
 - Alonso-Mora workers receive the selected `network_mode`, attach the zone
-  system, and initialize static travel times before routing consumers use the
-  network. Main and worker routing therefore use the same static semantics.
+  system in static mode, and initialize static travel times before routing
+  consumers use the network. Omitted modes select native file behavior in
+  both main and worker routing; static initialization remains consistent.
 
 ## `src/infra/NetworkZoning.py`
 
 ### Data-driven MFD configuration
 
+- In `none` mode, `NetworkZoneSystem` skips the MFD parameter loader even
+  when that field is inherited from shared settings. MFD parameters remain
+  empty and their file path unset; configured exogenous profiles are loaded
+  independently for traffic accounting.
 - `NetworkZoneSystem` requires a valid `mfd_parameters_file` in both
   `static` and `dynamic_mfd` modes. The default is `mfd_parameters.csv`;
   relative paths resolve against the general zone directory and absolute
@@ -242,7 +273,9 @@ distance units per second so that `distance / speed` produces seconds.
 ### Time-varying fixed exogenous density
 
 - The optional `mfd_exogenous_density_file` resolves relative to the
-  network-specific zone directory; absolute paths are accepted.
+  network-specific zone directory; absolute paths are accepted. All three
+  network modes load it when configured, using the same interpolation and
+  directed-length conversion, independently of how travel times are obtained.
 - Required columns are `simulation_time`, `zone_id`, `normalized_profile`,
   `reference_density_veh_per_km`, `zone_scale`, and
   `exogenous_density_veh_per_km`.
@@ -250,7 +283,8 @@ distance units per second so that `distance / speed` produces seconds.
   and densities, positive scale factors, a normalized profile in `[0, 1]`,
   and coverage of the complete simulation horizon for each supplied zone.
 - Dynamic mode requires exactly the configured MFD zones and excludes zones
-  without an MFD. Static mode validates supplied zones against the zone system.
+  without an MFD. Static and native modes validate supplied zones against the
+  zone system; native mode does not require an MFD parameter file.
 - The loader checks
   `exogenous_density_veh_per_km = reference_density_veh_per_km * zone_scale`.
 - `get_mfd_exogenous_density` linearly interpolates the fixed curve;
@@ -268,6 +302,9 @@ distance units per second so that `distance / speed` produces seconds.
 
 ### Static and myopic zone-distance pricing
 
+- `validate_network_pricing_mode` rejects myopic MFD pricing in `none` mode
+  and scheduled MFD-speed tariffs outside `dynamic_mfd`. Startup, the policy
+  loader and MFD-dependent policy constructors apply the same checks.
 - `StaticZoneDistancePricing` applies configured fixed distance coefficients
   by zone.
 - `MyopicMFDZoneDistancePricing` reads the active zone system's
@@ -471,6 +508,54 @@ unit used by `beta_money`. `log_alpha` is a separate Logit scale factor.
   remain unchanged for uniform `wrq`.
 - Vehicle kilometres, utilization, fleet size, and other physical operator
   outputs remain unweighted.
+- Standard customer/fleet distance ratios use kilometres throughout. The
+  boarding-point aggregate retains metres at its interface and is converted
+  once before these ratios and the trip-speed calculation. Both direct-route
+  branches calculate trip speed as `distance_km / user_time_s * 3600`.
+- PV average distance reads the `d_drive` offer field. Explicit legacy
+  non-MoD operator rows do not index MoD attributes or invoke vehicle-only
+  metrics; unsupported fleet values remain unavailable.
+
+## `src/evaluation/multipleboardingpoints_eval.py`
+
+### Representative boarding-point user statistics
+
+- Direct and walking distances retain routing units (metres); times retain
+  seconds. Aggregates and means use `rq_weight`, defaulting historical rows
+  to one, with positive finite weight validation.
+- `bp_sum_direct_distance` and `bp_sum_direct_tt` therefore have the same
+  representative basis as standard user-distance and user-time sums.
+  The fleet-distance denominator remains physical and unweighted.
+
+## `src/evaluation/temporal.py`
+
+### Finite time bins and separate overlap fractions
+
+- `_bin_operator_stats` and `_bin_served_user_stats` use a shared half-open
+  overlap calculation over finite, strictly increasing bin edges. They keep
+  empty bins and copy input records without mutating the supplied edge list.
+  Non-finite or non-positive-duration records do not contribute.
+- Binned records contain `overlap_seconds` and `interval_weight`, where
+  `interval_weight = overlap_seconds / bin_duration`. Active-count averages
+  and utilization continue to use this time-bin fraction.
+- `leg_fraction = overlap_seconds / leg_duration` allocates physical leg
+  distance for VKT, speeds and distance-weighted occupancy. Driving/revenue
+  speed denominators and revenue hours use actual overlap seconds.
+- User `trip_fraction = overlap_seconds / request_to_dropoff_duration`
+  supports fractional requests per vehicle revenue hour. Temporal user and
+  vehicle statistics remain physical sampled quantities without `rq_weight`
+  scaling. Representative standard user totals are a distinct measure.
+- The entrypoint supplies the final finite bin edge, including runs shorter
+  than one bin. Plot series extend to that edge, preserve empty gaps, and
+  handle single-bin and zero-distance cases. Customer/revenue-hour results
+  return complete time series rather than only the final customer value.
+
+## `src/evaluation/tutorial_analysis.py`
+
+### Waiting-time summary units
+
+- `analyze_user_stats` converts request and pickup times to minutes once.
+  Its descriptive statistics keep minute units and the unscaled sample count.
 
 ## `src/misc/globals.py`
 

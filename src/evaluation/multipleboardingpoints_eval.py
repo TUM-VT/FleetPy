@@ -11,6 +11,7 @@ from src.infra.BoardingPointInfrastructure import BoardingPointInfrastructure
 from src.fleetctrl.pooling.objectives import LARGE_INT
 
 def multiple_boarding_points(mod_user_stats, operator_attributes, scenario_parameters, dir_names, op_var_costs):
+    """Return representative user aggregates, retaining routing distance units (metres)."""
     infrastructure_dir = dir_names.get(G_DIR_INFRA)
     if dir_names.get(G_DIR_INFRA, None) is not None and os.path.isfile(os.path.join(infrastructure_dir, "boarding_points.csv")):
         routing_engine = load_routing_engine(scenario_parameters[G_NETWORK_TYPE], dir_names[G_DIR_NETWORK], network_dynamics_file_name=scenario_parameters.get(G_NW_DYNAMIC_F, None))
@@ -53,22 +54,29 @@ def multiple_boarding_points(mod_user_stats, operator_attributes, scenario_param
                 "bp_direct_travel_time" : tt, "bp_direct_travel_dis" : dis,
                 "bp_abs_detour" : bp_abs_detour, "bp_rel_detour" : bp_rel_detour}
         new_df = pd.DataFrame(res_dict.values(), index= res_dict.keys())
+        if new_df.empty:
+            return {}
         res = pd.concat([sorted_rqs, new_df], axis=1)
 
-        
-        N_r = new_df.shape[0]
+        weights = pd.to_numeric(
+            res.get(G_RQ_WEIGHT_OUTPUT, pd.Series(1.0, index=res.index)), errors="raise"
+        )
+        if not np.isfinite(weights).all() or (weights <= 0).any():
+            raise ValueError(f"{G_RQ_WEIGHT_OUTPUT} must contain positive finite values")
+        N_r = weights.sum()
+        totals = new_df.mul(weights, axis=0).sum()
         return_dict = {}
-        return_dict["avg_walk_dist_start"] = new_df["walk_start_dis"].sum()/N_r 
-        return_dict["avg_walk_dist_end"] = new_df["walk_end_dis"].sum()/N_r
-        return_dict["sum_walk_dis"] = new_df["walk_start_dis"].sum() + new_df["walk_end_dis"].sum()
-        return_dict["sum_walk_time"] = new_df["walk_start_time"].sum() + new_df["walk_end_time"].sum()
+        return_dict["avg_walk_dist_start"] = totals["walk_start_dis"]/N_r
+        return_dict["avg_walk_dist_end"] = totals["walk_end_dis"]/N_r
+        return_dict["sum_walk_dis"] = totals["walk_start_dis"] + totals["walk_end_dis"]
+        return_dict["sum_walk_time"] = totals["walk_start_time"] + totals["walk_end_time"]
         return_dict["avg_walk_dis"] = return_dict["sum_walk_dis"]/N_r
         return_dict["avg_walk_time"] = return_dict["sum_walk_time"]/N_r
-        return_dict["bp_sum_direct_distance"] = new_df["bp_direct_travel_dis"].sum()
-        return_dict["bp_sum_direct_distance_per"] = (res["number_passenger"]*res["bp_direct_travel_dis"]).sum()
-        return_dict["bp_sum_direct_tt"] = new_df["bp_direct_travel_time"].sum()
-        return_dict["bp_abs_detour"]= new_df["bp_abs_detour"].sum()/N_r
-        return_dict["bp_rel_detour"]= new_df["bp_rel_detour"].sum()/N_r
+        return_dict["bp_sum_direct_distance"] = totals["bp_direct_travel_dis"]
+        return_dict["bp_sum_direct_distance_per"] = (res[G_RQ_PAX]*res["bp_direct_travel_dis"]*weights).sum()
+        return_dict["bp_sum_direct_tt"] = totals["bp_direct_travel_time"]
+        return_dict["bp_abs_detour"]= totals["bp_abs_detour"]/N_r
+        return_dict["bp_rel_detour"]= totals["bp_rel_detour"]/N_r
 
         return return_dict
     return {}

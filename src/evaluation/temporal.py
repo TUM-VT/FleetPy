@@ -34,66 +34,54 @@ N_COLORS = len(LIST_COLORS)
 SMALL_VALUE = 0.000001
 
 
-def _bin_operator_stats(op_df, interval_list):
-    """ this function is used to bin the operator stats into time bins
-    :param op_df: operator dataframe
-    :param interval_list: list of time steps to bin into
-    :return: dict {time_bin} -> sub_df of op_df within this time bin (with weight of fraction of task is within this bin)
+def _bin_stats(frame, interval_list, start_column, end_column, fraction_column):
+    """Split records over finite half-open bin edges without mutating the inputs.
+
+    ``interval_weight`` is overlap/bin duration for active-count averages;
+    the record fraction is overlap/record duration for distance allocation.
+    Empty bins are retained so all temporal plots use the same time grid.
     """
+    edges = np.asarray(interval_list, dtype=float)
+    if edges.ndim != 1 or len(edges) < 2 or not np.isfinite(edges).all() or (np.diff(edges) <= 0).any():
+        raise ValueError("Time bins require at least two finite, strictly increasing edges")
+    starts = pd.to_numeric(frame[start_column], errors="coerce")
+    ends = pd.to_numeric(frame[end_column], errors="coerce")
+    valid = np.isfinite(starts) & np.isfinite(ends) & (ends > starts)
+    binned = {}
+    for sb, eb in zip(edges[:-1], edges[1:]):
+        mask = valid & (starts < eb) & (ends > sb)
+        selected = frame.loc[mask].copy()
+        overlap = np.minimum(ends.loc[mask], eb) - np.maximum(starts.loc[mask], sb)
+        selected["overlap_seconds"] = overlap
+        selected["interval_weight"] = overlap / (eb - sb)
+        selected[fraction_column] = overlap / (ends.loc[mask] - starts.loc[mask])
+        selected.attrs["bin_duration_seconds"] = eb - sb
+        binned[sb] = selected
+    return binned
 
-    def _weight_vrl_interval(veh_stat_row, interval_start, interval_end):
-        st = veh_stat_row[G_VR_LEG_START_TIME]
-        et = veh_stat_row[G_VR_LEG_END_TIME]
-        if st > et:
-            return 0
-        elif st > interval_end:
-            return 0
-        elif et < interval_start:
-            return 0
-        else:
-            return (min(et, interval_end) - max(st, interval_start))/(interval_end - interval_start)
 
-    binned_vehicle_stats = {}
-    interval_list.append(float("inf"))
-    for i in range(1, len(interval_list)):
-        sb = interval_list[i-1]
-        eb = interval_list[i]
-        veh_stats = op_df[(( (op_df[G_VR_LEG_START_TIME] >= sb) & (op_df[G_VR_LEG_START_TIME] <= eb) )|( (op_df[G_VR_LEG_END_TIME] >= sb) & (op_df[G_VR_LEG_END_TIME] <= eb) )|( (op_df[G_VR_LEG_START_TIME] < sb) & (op_df[G_VR_LEG_END_TIME] > eb) ) )]
-        if veh_stats.shape[0] > 0:
-            veh_stats["interval_weight"] = veh_stats.apply(_weight_vrl_interval, axis = 1, args = (sb, eb))
-            binned_vehicle_stats[sb] = veh_stats.copy()
-    return binned_vehicle_stats
+def _bin_operator_stats(op_df, interval_list):
+    """Bin physical vehicle legs; ``leg_fraction`` allocates their distance."""
+    return _bin_stats(op_df, interval_list, G_VR_LEG_START_TIME, G_VR_LEG_END_TIME, "leg_fraction")
 
 
 def _bin_served_user_stats(user_df, interval_list):
-    """ this function is used to bin the (served!) users stats into time bins; users are collect to bins corresponding to their request time and drop off time and are weighted according to the fraction of time they are active in this bin
-    :param user_df: user dataframe
-    :param interval_list: list of time steps to bin into
-    :return: dict {time_bin} -> user_df of user_df within this time bin
-    """
+    """Bin physical sampled users over request-to-dropoff intervals (no rq_weight scaling)."""
+    return _bin_stats(user_df, interval_list, G_RQ_TIME, G_RQ_DO, "trip_fraction")
 
-    def _weight_user_interval(user_row, interval_start, interval_end):
-        st = user_row[G_RQ_TIME]
-        et = user_row[G_RQ_DO]
-        if st > et:
-            return 0
-        elif st > interval_end:
-            return 0
-        elif et < interval_start:
-            return 0
-        else:
-            return (min(et, interval_end) - max(st, interval_start))/(interval_end - interval_start)
 
-    binned_user_stats = {}
-    interval_list.append(float("inf"))
-    for i in range(1, len(interval_list)):
-        sb = interval_list[i-1]
-        eb = interval_list[i]
-        user_part_stats = user_df[(( (user_df[G_RQ_TIME] >= sb) & (user_df[G_RQ_DO] <= eb) )|( (user_df[G_RQ_DO] >= sb) & (user_df[G_RQ_DO] <= eb) )|( (user_df[G_RQ_TIME] < sb) & (user_df[G_RQ_DO] > eb) ) )]
-        if user_part_stats.shape[0] > 0:
-            user_part_stats["interval_weight"] = user_part_stats.apply(_weight_user_interval, axis = 1, args = (sb, eb))
-            binned_user_stats[sb] = user_part_stats.copy()
-    return binned_user_stats
+def _bin_size(binned_stats):
+    """Read the explicit bin duration, including when only one bin is present."""
+    return next(iter(binned_stats.values())).attrs["bin_duration_seconds"]
+
+
+def _close_bin_series(binned_stats, times, *series):
+    """Extend the last bin to its finite end, including a single-bin plot."""
+    if times:
+        start, frame = next(reversed(binned_stats.items()))
+        times.append((start + frame.attrs["bin_duration_seconds"]) / HOUR)
+        for values in series:
+            values.append(values[-1])
 
 
 def avg_occ_binned(binned_operator_stats, output_dir, op_id, show=True):
@@ -109,11 +97,11 @@ def avg_occ_binned(binned_operator_stats, output_dir, op_id, show=True):
             return 0.0
         else:
             number_ob_rq = len(str(entries[G_VR_OB_RID]).split(";"))
-            return number_ob_rq * entries[G_VR_LEG_DISTANCE] * entries["interval_weight"]
+            return number_ob_rq * entries[G_VR_LEG_DISTANCE] * entries["leg_fraction"]
 
     def weight_ob_pax(entries):
         try:
-            return entries[G_VR_NR_PAX] * entries[G_VR_LEG_DISTANCE] * entries["interval_weight"]
+            return entries[G_VR_NR_PAX] * entries[G_VR_LEG_DISTANCE] * entries["leg_fraction"]
         except:
             return 0.0
     ts = []
@@ -126,13 +114,18 @@ def avg_occ_binned(binned_operator_stats, output_dir, op_id, show=True):
         ts.append(t/3600.0)
         occs.append(last)
         occs_rq.append(last_rq)
-        last_rq = binned_stats_df.apply(weight_ob_rq, axis=1).sum() / (binned_stats_df[G_VR_LEG_DISTANCE]*binned_stats_df["interval_weight"]).sum()
-        last = binned_stats_df.apply(weight_ob_pax, axis=1).sum() / (binned_stats_df[G_VR_LEG_DISTANCE]*binned_stats_df["interval_weight"]).sum()
+        bin_distance = (binned_stats_df[G_VR_LEG_DISTANCE]*binned_stats_df["leg_fraction"]).sum()
+        if bin_distance > 0:
+            last_rq = binned_stats_df.apply(weight_ob_rq, axis=1).sum() / bin_distance
+            last = binned_stats_df.apply(weight_ob_pax, axis=1).sum() / bin_distance
+        else:
+            last_rq = last = 0
         if abs(last_rq - last) > SMALL_VALUE:
             differs = True
         ts.append(t/3600.0)
         occs.append(last)
         occs_rq.append(last_rq)
+    _close_bin_series(binned_operator_stats, ts, occs, occs_rq)
     plt.figure(figsize=(7,7))
     plt.plot(ts, occs, label = "people", color = LIST_COLORS[0])
     if differs:
@@ -171,12 +164,14 @@ def avg_util_binned(binned_operator_stats, output_dir, op_id, n_vehicles, show=T
     for t, binned_stats_df in binned_operator_stats.items():
         ts.append(t/3600.0)
         util.append(last)
-        last = binned_stats_df[binned_stats_df[G_VR_STATUS].isin(util_states)]["interval_weight"].sum() * 100.0 / n_vehicles
+        last = (binned_stats_df[binned_stats_df[G_VR_STATUS].isin(util_states)]["interval_weight"].sum()
+                * 100.0 / n_vehicles) if n_vehicles else 0
         # last = (binned_stats_df["interval_weight"]*(binned_stats_df[G_VR_LEG_END_TIME] - binned_stats_df[G_VR_LEG_START_TIME])).sum() * 100.0 / 250 / delta / binned_stats_df.shape[0]
         ts.append(t/3600.0)
         util.append(last)
 
     plt.figure(figsize=(7,7))
+    _close_bin_series(binned_operator_stats, ts, util)
     plt.plot(ts, util, color = LIST_COLORS[0])
     plt.xlabel("Time [h]")
     plt.ylabel("Utilization [%]")
@@ -201,17 +196,18 @@ def avg_fleet_km_binned(binned_operator_stats, output_dir, op_id, show = True):
     driven_distances = []
     last = 0
     bins = list(binned_operator_stats.keys())
-    bin_size = bins[1] - bins[0]
+    bin_size = _bin_size(binned_operator_stats)
     driving_states = [x.display_name for x in G_DRIVING_STATUS]
     for t, binned_stats_df in binned_operator_stats.items():
         ts.append(t/3600.0)
         driven_distances.append(last)
         dr = binned_stats_df[binned_stats_df[G_VR_STATUS].isin(driving_states)]
-        last = (dr["interval_weight"]*dr[G_VR_LEG_DISTANCE]).sum()/1000.0
+        last = (dr["leg_fraction"]*dr[G_VR_LEG_DISTANCE]).sum()/1000.0
         ts.append(t/3600.0)
         driven_distances.append(last)
 
     plt.figure(figsize=(7,7))
+    _close_bin_series(binned_operator_stats, ts, driven_distances)
     plt.plot(ts, driven_distances, color = LIST_COLORS[0])
     plt.xlabel("Time [h]")
     plt.ylabel(f"Fleet KM per {int(bin_size/MIN)} min")
@@ -240,7 +236,6 @@ def avg_fleet_driving_speeds_binned(binned_operator_stats, output_dir, op_id, sh
     last_dr = 0
     last_rev = 0
     bins = list(binned_operator_stats.keys())
-    bin_size = bins[1] - bins[0]
     driving_states = [x.display_name for x in G_DRIVING_STATUS]
     util_states = [x.display_name for x in G_REVENUE_STATUS]
     for t, binned_stats_df in binned_operator_stats.items():
@@ -249,15 +244,15 @@ def avg_fleet_driving_speeds_binned(binned_operator_stats, output_dir, op_id, sh
         revenue_speed.append(last_rev)
 
         dr = binned_stats_df[binned_stats_df[G_VR_STATUS].isin(driving_states)]
-        dr_driven = (dr[G_VR_LEG_DISTANCE]*dr["interval_weight"]).sum()
-        dr_time = ((dr[G_VR_LEG_END_TIME] - dr[G_VR_LEG_START_TIME])*dr["interval_weight"]).sum()
+        dr_driven = (dr[G_VR_LEG_DISTANCE]*dr["leg_fraction"]).sum()
+        dr_time = dr["overlap_seconds"].sum()
         if dr_time > 0:
             last_dr = dr_driven/dr_time*3.6
         else:
             last_dr = 0
         rev = binned_stats_df[binned_stats_df[G_VR_STATUS].isin(util_states)]
-        rev_driven = (rev[G_VR_LEG_DISTANCE]*rev["interval_weight"]).sum()
-        rev_time = ((rev[G_VR_LEG_END_TIME] - rev[G_VR_LEG_START_TIME])*rev["interval_weight"]).sum()
+        rev_driven = (rev[G_VR_LEG_DISTANCE]*rev["leg_fraction"]).sum()
+        rev_time = rev["overlap_seconds"].sum()
         if rev_time > 0:
             last_rev = rev_driven/rev_time*3.6
         else:
@@ -267,9 +262,10 @@ def avg_fleet_driving_speeds_binned(binned_operator_stats, output_dir, op_id, sh
         driven_speed.append(last_dr)
         revenue_speed.append(last_rev)
 
-    min_y = min([x for x in revenue_speed if x != 0])
+    min_y = min((x for x in revenue_speed if x != 0), default=0)
 
     plt.figure(figsize=(7,7))
+    _close_bin_series(binned_operator_stats, ts, driven_speed, revenue_speed)
     plt.plot(ts, driven_speed, color = LIST_COLORS[0], label = "Driven Speed")
     plt.plot(ts, revenue_speed, color = LIST_COLORS[1], label = "Revenue Speed")
     plt.legend()
@@ -300,22 +296,23 @@ def avg_revenue_hours_binned(binned_operator_stats, output_dir, op_id, n_vehicle
     vrhs = []
     last = 0
     bins = list(binned_operator_stats.keys())
-    bin_size = bins[1] - bins[0]
+    bin_size = _bin_size(binned_operator_stats)
     util_states = [x.display_name for x in G_REVENUE_STATUS]
     for t, binned_stats_df in binned_operator_stats.items():
         ts.append(t/3600.0)
         vrhs.append(last)
         revenue_entries = binned_stats_df[binned_stats_df[G_VR_STATUS].isin(util_states)]
-        last = revenue_entries["interval_weight"].sum() * bin_size / 3600.0
+        last = revenue_entries["overlap_seconds"].sum() / 3600.0
         ts.append(t/3600.0)
         vrhs.append(last)
 
     plt.figure(figsize=(7,7))
+    _close_bin_series(binned_operator_stats, ts, vrhs)
     plt.plot(ts, vrhs, color = LIST_COLORS[0])
     plt.xlabel("Time [h]")
     plt.ylabel("Vehicle Revenue Hours [h]")
     plt.xticks([i*24 for i in range(int(np.floor(ts[0]/24)), int(np.ceil(ts[-1]/24)) )])
-    plt.ylim(0, n_vehicles * bin_size/3600.0)
+    plt.ylim(0, max(n_vehicles, 1) * bin_size/3600.0)
     plt.tight_layout()
     if show:
         plt.show()
@@ -326,6 +323,7 @@ def avg_revenue_hours_binned(binned_operator_stats, output_dir, op_id, n_vehicle
 def avg_active_customers_binned(binned_served_customer_stats, output_dir, op_id, show = True):
     """ this function creats plots for the average number of currently active requests
     revenue hours is defined as the sum of times of all vehicles which are in this states
+    Counts refer to physical sampled requests/passengers, without rq_weight.
     :param binned_served_customer_stats: return of method "_bin_served_user_stats"
     :param output_dir: output directory
     :param op_id: operator id
@@ -338,7 +336,6 @@ def avg_active_customers_binned(binned_served_customer_stats, output_dir, op_id,
     last_cust = 0
     last_rq = 0
     bins = list(binned_served_customer_stats.keys())
-    bin_size = bins[1] - bins[0]
     differs = False
     for t, binned_customer_df in binned_served_customer_stats.items():
         ts.append(t/3600.0)
@@ -355,6 +352,7 @@ def avg_active_customers_binned(binned_served_customer_stats, output_dir, op_id,
         act_req.append(last_rq)
 
     plt.figure(figsize=(7,7))
+    _close_bin_series(binned_served_customer_stats, ts, act_cust, act_req)
     plt.plot(ts, act_cust, label = "people", color = LIST_COLORS[0])
     if differs:
         plt.plot(ts, act_req, label= "requests", color = LIST_COLORS[1])
@@ -393,23 +391,18 @@ def avg_customers_per_vehicle_revenue_hous_binned(binned_served_customer_stats, 
     last_cust_pvrh = 0
     last_rq_pvrh = 0
     bins = list(binned_served_customer_stats.keys())
-    bin_size = bins[1] - bins[0]
     differs = False
     util_states = [x.display_name for x in G_REVENUE_STATUS]
-    def get_frac_active_cust_time(row):
-        rq_time = row[G_RQ_DO] - row[G_RQ_TIME]
-        return row["interval_weight"] * bin_size/rq_time
     for t, binned_customer_df in binned_served_customer_stats.items():
         ts.append(t/3600.0)
         act_cust_pvrh.append(last_cust_pvrh)
         act_req_pvrh.append(last_rq_pvrh)
         binned_stats_df = binned_operator_stats.get(t)
         if binned_stats_df is not None and binned_stats_df.shape[0] > 0:
-            binned_customer_df["frac_active_time"] = binned_customer_df.apply(get_frac_active_cust_time, axis=1)
-            avg_active_requests = binned_customer_df["frac_active_time"].sum()
-            avg_active_customers = (binned_customer_df["number_passenger"]*binned_customer_df["frac_active_time"]).sum()
+            avg_active_requests = binned_customer_df["trip_fraction"].sum()
+            avg_active_customers = (binned_customer_df["number_passenger"]*binned_customer_df["trip_fraction"]).sum()
             revenue_entries = binned_stats_df[binned_stats_df[G_VR_STATUS].isin(util_states)]
-            rev_hours = revenue_entries["interval_weight"].sum() * bin_size / 3600.0
+            rev_hours = revenue_entries["overlap_seconds"].sum() / 3600.0
             if rev_hours == 0:
                 last_cust_pvrh = 0
                 last_rq_pvrh = 0
@@ -426,6 +419,7 @@ def avg_customers_per_vehicle_revenue_hous_binned(binned_served_customer_stats, 
         act_req_pvrh.append(last_rq_pvrh)
 
     plt.figure(figsize=(7,7))
+    _close_bin_series(binned_served_customer_stats, ts, act_cust_pvrh, act_req_pvrh)
     plt.plot(ts, act_cust_pvrh, label = "people", color = LIST_COLORS[0])
     if differs:
         plt.plot(ts, act_req_pvrh, label= "requests", color = LIST_COLORS[1])
@@ -440,9 +434,9 @@ def avg_customers_per_vehicle_revenue_hous_binned(binned_served_customer_stats, 
     plt.savefig(os.path.join(output_dir, "temporal_customers_per_vehicle_revenue_hours_op_{}.png".format(op_id)))
     plt.close()
     if differs:
-        return ts, last_cust_pvrh, act_req_pvrh
+        return ts, act_cust_pvrh, act_req_pvrh
     else:
-        return ts, last_cust_pvrh, None
+        return ts, act_cust_pvrh, None
 
 
 def temporal_operator_plots(output_dir, op_id, show=False, evaluation_start_time=None, evaluation_end_time=None,
@@ -484,12 +478,11 @@ def temporal_operator_plots(output_dir, op_id, show=False, evaluation_start_time
     start_time = scenario_parameters[G_SIM_START_TIME]
     if evaluation_start_time is not None:
         start_time = evaluation_start_time
-    end_time = max(op_df[G_VR_LEG_END_TIME].values)
-    bin_intervals = []
-    i = 0
-    while i * DEF_TEMPORAL_RESOLUTION + start_time <= end_time:
-        bin_intervals.append(i * DEF_TEMPORAL_RESOLUTION + start_time)
-        i+=1
+    end_time = pd.to_numeric(op_df[G_VR_LEG_END_TIME], errors="coerce").max()
+    if pd.isna(end_time):
+        end_time = scenario_parameters[G_SIM_END_TIME]
+    bin_count = max(1, int(np.ceil((end_time - start_time) / DEF_TEMPORAL_RESOLUTION)))
+    bin_intervals = [start_time + i * DEF_TEMPORAL_RESOLUTION for i in range(bin_count + 1)]
     binned_operator_stats = _bin_operator_stats(op_df, bin_intervals)
     #  bin users stats
     binned_users_stats = _bin_served_user_stats(op_user_df, bin_intervals)

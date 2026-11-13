@@ -253,7 +253,9 @@ def standard_evaluation(output_dir, evaluation_start_time = None, evaluation_end
     for op_id, op_users in user_stats.groupby(G_RQ_OP_ID):
         op_name = "?"
         
-        op_reservation_horizon = list_operator_attributes[int(op_id)].get(G_RA_OPT_HOR,0)
+        op_reservation_horizon = (
+            list_operator_attributes[int(op_id)].get(G_RA_OPT_HOR, 0) if op_id >= 0 else 0
+        )
 
         op_number_users = op_users[G_RQ_WEIGHT_OUTPUT].sum()
         op_number_pax = weighted_sum(op_users, G_RQ_PAX)
@@ -326,6 +328,7 @@ def standard_evaluation(output_dir, evaluation_start_time = None, evaluation_end
         op_fleet_utilization = np.nan
         op_total_km = np.nan
         op_distance_avg_occupancy = np.nan
+        op_distance_avg_rq = np.nan
         op_empty_vkm = np.nan
         op_repositioning_vkm = np.nan
         op_saved_distance = np.nan
@@ -460,7 +463,8 @@ def standard_evaluation(output_dir, evaluation_start_time = None, evaluation_end
             # saved distance
             trip_direct_distance = None
             if not np.isnan(op_total_km) and result_dict.get("bp_sum_direct_distance") is not None: # direct distances between pu and do
-                bp_sum_direct_distance = result_dict["bp_sum_direct_distance"]
+                # Boarding-point routing returns metres; all fleet-distance ratios use km.
+                bp_sum_direct_distance = result_dict["bp_sum_direct_distance"] / 1000.0
                 trip_direct_distance = bp_sum_direct_distance
                 op_saved_distance = (bp_sum_direct_distance - op_total_km)/bp_sum_direct_distance * 100.0
                 op_ride_distance_per_vehicle_distance = bp_sum_direct_distance / op_total_km
@@ -475,7 +479,8 @@ def standard_evaluation(output_dir, evaluation_start_time = None, evaluation_end
             driving = op_vehicle_df[op_vehicle_df["status"].isin([i.display_name for i in G_DRIVING_STATUS])]
             driving_time = driving["end_time"].sum() - driving["start_time"].sum()
             op_avg_velocity = op_total_km/driving_time*3600.0
-            op_trip_velocity = trip_direct_distance/op_user_sum_travel_time*3.6
+            if trip_direct_distance is not None and op_user_sum_travel_time > 0:
+                op_trip_velocity = trip_direct_distance/op_user_sum_travel_time*3600.0
 
             # by vehicle stats
             # ----------------
@@ -542,7 +547,7 @@ def standard_evaluation(output_dir, evaluation_start_time = None, evaluation_end
                 ) / op_number_users
             if active_offer_parameters.get(G_OFFER_DIST):
                 op_avg_travel_distance = sum(
-                    op_id_to_offer_dict[op_id][rq_id][G_OFFER_DRIVE] * weight
+                    op_id_to_offer_dict[op_id][rq_id][G_OFFER_DIST] * weight
                     for rq_id, weight in zip(
                         op_users[G_RQ_ID], op_users[G_RQ_WEIGHT_OUTPUT]
                     )
@@ -602,8 +607,8 @@ def standard_evaluation(output_dir, evaluation_start_time = None, evaluation_end
         result_dict["total external emission costs"] = op_ext_em_costs
         result_dict["parking cost"] = op_parking_cost
         result_dict["toll"] = op_toll
-        result_dict["customer in vehicle distance"] = avg_in_vehicle_distance(op_vehicle_df)
-        result_dict["shared rides [%]"] = shared_rides(op_vehicle_df)
+        result_dict["customer in vehicle distance"] = avg_in_vehicle_distance(op_vehicle_df) if op_id >= 0 else np.nan
+        result_dict["shared rides [%]"] = shared_rides(op_vehicle_df) if op_id >= 0 else np.nan
 
         result_dict_list.append(result_dict)
         operator_names.append(op_name)
