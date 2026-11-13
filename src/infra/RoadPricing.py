@@ -7,8 +7,26 @@ from collections import defaultdict
 import pandas as pd
 
 from src.misc.globals import *
+from src.misc.config import normalize_network_mode
 
 LOG = logging.getLogger(__name__)
+
+
+def validate_network_pricing_mode(scenario_parameters, pricing_method=None):
+    """Reject MFD-dependent pricing when the selected network cannot supply its inputs."""
+    mode = normalize_network_mode(scenario_parameters.get(G_NETWORK_MODE))
+    method = str(
+        scenario_parameters.get(G_RP_PRICING_M) if pricing_method is None else pricing_method
+    ).strip().lower()
+    basis = str(scenario_parameters.get(G_RP_TARIFF_BASIS, "")).strip().lower()
+    if mode == "none" and method in {"myopicmfdzonedistancepricing", "myopic_mfd"}:
+        raise ValueError(f"{G_NETWORK_MODE}=none conflicts with MFD-dependent pricing {method}")
+    if (
+        mode != "dynamic_mfd"
+        and method in {"scheduledzonetariffpricing", "scheduled_zone_tariff"}
+        and basis in {"mfd_speed", "reference_mfd_speed"}
+    ):
+        raise ValueError(f"{G_NETWORK_MODE}={mode} conflicts with {G_RP_TARIFF_BASIS}={basis}")
 
 
 def _parse_mapping(value):
@@ -144,6 +162,7 @@ class MyopicMFDZoneDistancePricing(RoadPricingPolicy):
     policy_name = "myopic_mfd"
 
     def __init__(self, zone_system, scenario_parameters, dir_names):
+        validate_network_pricing_mode(scenario_parameters, self.policy_name)
         super().__init__(zone_system, scenario_parameters, dir_names)
         self.update_interval = float(scenario_parameters.get(G_RP_UPDATE_INT, 300))
         self.fallback = scenario_parameters.get(G_RP_FALLBACK, "keep")
@@ -289,6 +308,7 @@ class ScheduledZoneTariffPricing(RoadPricingPolicy):
     _DAY_SECONDS = 24 * 3600
 
     def __init__(self, zone_system, scenario_parameters, dir_names):
+        validate_network_pricing_mode(scenario_parameters, self.policy_name)
         super().__init__(zone_system, scenario_parameters, dir_names)
         self.charge_type = str(scenario_parameters.get(G_RP_CHARGE_TYPE, ""))
         self.tariff_basis = str(scenario_parameters.get(G_RP_TARIFF_BASIS, ""))
@@ -613,22 +633,13 @@ class ScheduledZoneTariffPricing(RoadPricingPolicy):
 
 
 def load_road_pricing_policy(zone_system, scenario_parameters, dir_names):
+    validate_network_pricing_mode(scenario_parameters)
     pricing_method = scenario_parameters.get(G_RP_PRICING_M)
     if pricing_method is None or zone_system is None:
         return None
     pricing_method = str(pricing_method).strip()
     if pricing_method.lower() in {"", "none", "off", "disabled"}:
         return None
-    network_mode = str(scenario_parameters.get(G_NETWORK_MODE, "dynamic_mfd")).strip().lower()
-    tariff_basis = str(scenario_parameters.get(G_RP_TARIFF_BASIS, "")).strip().lower()
-    if (
-        network_mode == "static"
-        and pricing_method in {"ScheduledZoneTariffPricing", "scheduled_zone_tariff"}
-        and tariff_basis in {"mfd_speed", "reference_mfd_speed"}
-    ):
-        raise ValueError(
-            f"{G_NETWORK_MODE}=static conflicts with {G_RP_TARIFF_BASIS}={tariff_basis}"
-        )
     if pricing_method in {"StaticZoneDistancePricing", "static"}:
         return StaticZoneDistancePricing(zone_system, scenario_parameters, dir_names)
     if pricing_method in {"MyopicMFDZoneDistancePricing", "myopic_mfd"}:

@@ -24,7 +24,8 @@ import numpy as np
 from src.misc.init_modules import load_fleet_control_module, load_routing_engine, load_broker_module
 from src.demand.demand import Demand, SlaveDemand
 from src.simulation.Vehicles import SimulationVehicle
-from src.infra.RoadPricing import load_road_pricing_policy
+from src.infra.RoadPricing import load_road_pricing_policy, validate_network_pricing_mode
+from src.misc.config import normalize_network_mode
 if tp.TYPE_CHECKING:
     from src.fleetctrl.FleetControlBase import FleetControlBase
     from src.routing.NetworkBase import NetworkBase
@@ -146,14 +147,7 @@ class FleetSimulationBase:
         
         self.dir_names = self.get_directory_dict(scenario_parameters, self.list_op_dicts)
         self.scenario_parameters: dict = scenario_parameters
-        network_mode = str(
-            self.scenario_parameters.get(G_NETWORK_MODE, "dynamic_mfd")
-        ).strip().lower()
-        if network_mode not in {"static", "dynamic_mfd"}:
-            raise ValueError(
-                f"{G_NETWORK_MODE} must be one of ['dynamic_mfd', 'static'], "
-                f"got {network_mode!r}"
-            )
+        network_mode = normalize_network_mode(self.scenario_parameters.get(G_NETWORK_MODE))
         self.scenario_parameters[G_NETWORK_MODE] = network_mode
         network_dynamics_file = self.scenario_parameters.get(G_NW_DYNAMIC_F)
         has_explicit_network_dynamics = (
@@ -165,23 +159,7 @@ class FleetSimulationBase:
             raise ValueError(
                 f"{G_NETWORK_MODE}=static conflicts with explicitly configured {G_NW_DYNAMIC_F}"
             )
-        tariff_basis = str(
-            self.scenario_parameters.get(G_RP_TARIFF_BASIS, "")
-        ).strip().lower()
-        pricing_method = str(
-            self.scenario_parameters.get(G_RP_PRICING_M, "")
-        ).strip().lower()
-        uses_scheduled_tariff = pricing_method in {
-            "scheduledzonetariffpricing", "scheduled_zone_tariff"
-        }
-        if (
-            network_mode == "static"
-            and uses_scheduled_tariff
-            and tariff_basis in {"mfd_speed", "reference_mfd_speed"}
-        ):
-            raise ValueError(
-                f"{G_NETWORK_MODE}=static conflicts with {G_RP_TARIFF_BASIS}={tariff_basis}"
-            )
+        validate_network_pricing_mode(self.scenario_parameters)
         try:
             self.request_weight = float(self.scenario_parameters.get(G_RQ_WEIGHT, 1.0))
         except (TypeError, ValueError) as exc:

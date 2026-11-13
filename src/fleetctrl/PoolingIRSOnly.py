@@ -11,6 +11,7 @@ from src.fleetctrl.planning.PlanRequest import PlanRequest
 from src.fleetctrl.pooling.objectives import return_pooling_objective_function
 from src.fleetctrl.pooling.immediate.insertion import insertion_with_heuristics
 from src.misc.globals import *
+from src.misc.config import normalize_network_mode
 
 LOG = logging.getLogger(__name__)
 LARGE_INT = 100000
@@ -103,9 +104,7 @@ class PoolingInsertionHeuristicOnly(FleetControlBase):
         if not enabled:
             return
 
-        network_mode = str(
-            scenario_parameters.get(G_NETWORK_MODE, "dynamic_mfd")
-        ).strip().lower()
+        network_mode = normalize_network_mode(scenario_parameters.get(G_NETWORK_MODE))
         if network_mode != "dynamic_mfd":
             raise ValueError(
                 f"{G_OP_MOD_DEST_GATING}=True requires {G_NETWORK_MODE}=dynamic_mfd."

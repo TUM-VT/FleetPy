@@ -15,6 +15,18 @@ EPS = 0.0001
 CAPTURE_RE = re.compile("\d+:\d+")
 
 
+def normalize_network_mode(value=None):
+    """Return the explicit network mode; absent values select native network files."""
+    if value is None or (not isinstance(value, str) and np.isscalar(value) and pd.isna(value)):
+        return "none"
+    mode = str(value).strip().lower() or "none"
+    if mode not in {"none", "static", "dynamic_mfd"}:
+        raise ValueError(
+            f"network_mode must be one of ['none', 'static', 'dynamic_mfd'], got {mode!r}"
+        )
+    return mode
+
+
 def str_smart_convert(in_str):
     """
     Converts an input string to a type according to its content:

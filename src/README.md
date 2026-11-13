@@ -17,9 +17,9 @@ The extended simulation step follows this order:
 1. Advance the physical MoD vehicle states.
 2. Synchronize moving MoD positions with the routing engine.
 3. Admit and advance scheduled PV trips in the zonal priority queues.
-4. Add the configured exogenous traffic and calculate total zonal accumulation.
-5. Update MFD-based edge travel times in dynamic mode, or retain the fixed
-   free-flow/fallback travel times initialized in static mode.
+4. Add configured exogenous traffic and calculate total zonal accumulation in all modes.
+5. Load native network travel times in `none` mode, update MFD-based edge
+   times in `dynamic_mfd`, or retain fixed free-flow/fallback times in `static`.
 6. Refresh the active road-pricing state where the simulation environment
    invokes a pricing update.
 7. Notify fleet controllers when network travel times changed.
@@ -27,19 +27,44 @@ The extended simulation step follows this order:
 
 ## Network and routing changes
 
-### Static and dynamic network modes
+### Native, static and dynamic network modes
 
-`FleetSimulationBase` and `NetworkBasic` support two explicit network modes:
+`FleetSimulationBase` and `NetworkBasic` support three network modes:
 
 | `network_mode` | Edge travel times | Traffic-state accounting |
 | --- | --- | --- |
+| `none` (default) | Native network files, including configured or automatically discovered time-dependent TT inputs | PV, moving MoD, and configured exogenous traffic are counted; MFD parameters are not loaded |
 | `dynamic_mfd` | Recalculated from the current zonal MFD speed | PV, moving MoD, and exogenous traffic are counted |
 | `static` | Fixed MFD zero-density travel times; base edge TT for zones without an MFD and unmapped edges | The same zonal counts and audit output remain available |
 
-`dynamic_mfd` is the default. Static mode rejects an explicitly configured
+An omitted, null, blank, `None` or `none` value selects `none`. The resolved
+lowercase mode is stored in `00_config.json`. For example, with only
+`network_name: Aimsun_Munich_2020`, routing reads
+`data/networks/Aimsun_Munich_2020/base` and the network's time-named TT folders.
+An explicit `nw_dynamic_f` retains the native folder/factor selection behavior.
+Native mode never overwrites these travel times with an MFD calculation and
+ignores inherited `mfd_parameters_file` fields. All three modes load a configured
+`mfd_exogenous_density_file` for comparable traffic accounting:
+`N_z = N_PV,weighted,z + N_MoD,weighted,z + k_exogenous,z(t) * L_z`.
+Omitting the optional exogenous file gives zero exogenous traffic; a configured
+missing or invalid file fails at startup. Native mode validates profile zone IDs
+against the zone system without requiring MFD parameters. In native mode these
+counts never change the file-based travel times.
+Its PV queue uses `sum(edge_distance) / sum(effective_edge_tt)` per zone,
+including an active TT factor. At a file transition, queues advance with the
+old speed before adopting the new speed. Audit sources are `network_base_tt`
+and `network_file_tt`; `get_current_zone_mfd_speeds()` returns an empty mapping.
+Native mode rejects myopic MFD pricing, MFD-speed tariffs and MFD gating;
+fixed pricing and scheduled time-of-day tariffs remain available.
+
+Existing configurations that explicitly select `dynamic_mfd` keep that mode.
+Configuration inheritance is unchanged: omitting a scenario-row field retains
+the shared value; explicitly set `none` to override a shared `dynamic_mfd`.
+
+Static mode rejects an explicitly configured
 `nw_dynamic_f` and cannot be combined with a scheduled `mfd_speed` tariff.
 It also clears automatically discovered time-dependent travel-time sources so
-that no later update changes the initialized travel times. Both modes require
+that no later update changes the initialized travel times. Both MFD modes require
 a valid `mfd_parameters_file` (default `mfd_parameters.csv`), resolved relative
 to the general zone directory. Missing or invalid files fail at startup.
 
@@ -252,5 +277,6 @@ Physical operator and vehicle metrics remain unweighted.
 | `evaluation/standard.py` | Request-weighted user evaluation while preserving physical fleet metrics |
 | `misc/globals.py`, `misc/init_modules.py` | Configuration/output constants and request-module registration |
 
-Detailed implementation history and validation notes remain in the repository
-`DEVELOPMENT_LOG.md` and `src/DEVELOPMENT_LOG.md`.
+Current runtime-source changes are recorded in the repository-level
+`DEVELOPMENT_LOG_src.md`. The complete project modification history and
+validation records are in `DEVELOPMENT_LOG.md`.

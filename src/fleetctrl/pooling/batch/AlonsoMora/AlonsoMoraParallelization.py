@@ -9,6 +9,7 @@ import dill as pickle
 
 from src.misc.globals import *
 from src.misc.init_modules import load_routing_engine
+from src.misc.config import normalize_network_mode
 import src.fleetctrl.pooling.GeneralPoolingFunctions as GeneralPoolingFunctions
 from src.fleetctrl.pooling.batch.AlonsoMora.AlonsoMoraAssignment import *
 from src.fleetctrl.pooling.immediate.insertion import single_insertion
@@ -512,11 +513,12 @@ class ParallelProcess():
         network_type = self.scenario_parameters[G_NETWORK_TYPE]
         network_dynamics_file = self.scenario_parameters.get(G_NW_DYNAMIC_F, None)
         self.routing_engine = load_routing_engine(network_type, self.dir_names[G_DIR_NETWORK], network_dynamics_file_name=network_dynamics_file)
+        network_mode = normalize_network_mode(self.scenario_parameters.get(G_NETWORK_MODE))
         set_network_mode = getattr(self.routing_engine, "set_network_mode", None)
         if callable(set_network_mode):
-            set_network_mode(self.scenario_parameters.get(G_NETWORK_MODE, "dynamic_mfd"))
+            set_network_mode(network_mode)
 
-        if str(self.scenario_parameters.get(G_NETWORK_MODE, "dynamic_mfd")).strip().lower() == "static":
+        if network_mode == "static":
             from src.infra.NetworkZoning import NetworkZoneSystem
             if self.dir_names.get(G_DIR_ZONES) is not None and hasattr(self.routing_engine, "zones"):
                 self.routing_engine.zones = NetworkZoneSystem(

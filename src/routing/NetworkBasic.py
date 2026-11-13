@@ -26,6 +26,7 @@ from pyproj import Transformer
 # -----------
 from src.routing.NetworkBase import NetworkBase
 from src.routing.routing_imports.Router import Router
+from src.misc.config import normalize_network_mode
 
 # -------------------------------------------------------------------------------------------------------------------- #
 # global variables
@@ -166,7 +167,8 @@ class NetworkBasic(NetworkBase):
         """
         self.nodes = []     #list of all nodes in network (index == node.node_index)
         self.network_name_dir = network_name_dir
-        self.network_mode = "dynamic_mfd"
+        self.network_mode = "none"
+        self._network_tt_source = "network_base_tt"
         self._network_dynamics_file_was_explicit = (
             network_dynamics_file_name is not None
             and not pd.isna(network_dynamics_file_name)
@@ -208,18 +210,15 @@ class NetworkBasic(NetworkBase):
         )
 
     def set_network_mode(self, network_mode):
-        """This method configures whether zone state updates may overwrite edge travel times.
+        """Select native files, fixed MFD free flow, or live MFD edge travel times.
 
+        Native mode preserves the configured network's own TT inputs.
         Static mode must be selected before the first network update. It uses
         MFD free-flow travel times where available and disables both
         explicitly configured and automatically discovered time-dependent TT
         sources.
         """
-        mode = str(network_mode).strip().lower()
-        if mode not in {"static", "dynamic_mfd"}:
-            raise ValueError(
-                f"{G_NETWORK_MODE} must be one of ['dynamic_mfd', 'static'], got {mode!r}"
-            )
+        mode = normalize_network_mode(network_mode)
         if mode == "static" and self._network_dynamics_file_was_explicit:
             raise ValueError(
                 f"{G_NETWORK_MODE}=static conflicts with explicitly configured {G_NW_DYNAMIC_F}"
@@ -339,10 +338,34 @@ class NetworkBasic(NetworkBase):
                 self.initialize_static_travel_times()
                 self._update_static_network_state(simulation_time)
                 return False
+            if self.network_mode == "none":
+                return self._update_file_network_state(simulation_time)
             if self.travel_time_file_infos.get(simulation_time, None) is not None:
                 self.load_tt_file(simulation_time)
                 new_tt_flag = True
             new_tt_flag = self._update_dynamic_edge_travel_times(simulation_time) or new_tt_flag
+        return new_tt_flag
+
+    def _update_file_network_state(self, simulation_time):
+        """Advance traffic with old file speeds before loading the next native TT state."""
+        zone_to_edges = self._get_zone_to_edge_cache()
+        if zone_to_edges:
+            self._update_current_zone_vehicle_counts(simulation_time)
+        new_tt_flag = self.travel_time_file_infos.get(simulation_time) is not None
+        if new_tt_flag:
+            self.load_tt_file(simulation_time)
+            self._fixed_zone_queue_speeds = self._compute_fixed_zone_queue_speeds(zone_to_edges)
+            self._update_zone_priority_queue_speeds()
+        self._record_zone_speed_snapshot(simulation_time, [
+            (
+                zone_id,
+                self.current_total_zone_vehicle_counts.get(zone_id, 0),
+                self._fixed_zone_queue_speeds.get(zone_id),
+                self._network_tt_source,
+                len(edge_infos),
+            )
+            for zone_id, edge_infos in zone_to_edges.items()
+        ])
         return new_tt_flag
 
     def _update_static_network_state(self, simulation_time):
@@ -375,6 +398,8 @@ class NetworkBasic(NetworkBase):
         :param simulation_time: current simulation time of the dynamic update
         :return: True if at least one edge travel time was updated
         """
+        if self.network_mode != "dynamic_mfd":
+            return False
         zone_to_edges = self._get_zone_to_edge_cache()
         if not zone_to_edges:
             LOG.debug(
@@ -462,6 +487,8 @@ class NetworkBasic(NetworkBase):
         this read-only snapshot without recalculating MFD states or accessing
         vehicle counts.
         """
+        if self.network_mode != "dynamic_mfd":
+            return {}
         return {
             record["zone_id"]: record["avg_speed_mps"]
             for record in self._zone_speed_time_series
@@ -534,16 +561,17 @@ class NetworkBasic(NetworkBase):
         return self._zone_to_edge_cache
 
     def _compute_fixed_zone_queue_speeds(self, zone_to_edges):
-        """This method returns t=0 base-TT-equivalent speeds for zones without an MFD.
+        """Return edge-TT-equivalent queue speeds for native/static or non-MFD zones.
 
         The returned speed is ``sum(distance) / sum(edge_tt)`` in network
         distance units per second.  It is only used to advance the zone-level
-        PV queue; it never overwrites the individual edge travel times.
+        PV queue; it never overwrites the individual edge travel times. Native
+        mode includes the active TT factor and refreshes after file updates.
         """
         fixed_speeds = {}
         for zone_id, edge_infos in zone_to_edges.items():
             if (
-                getattr(self, "network_mode", "dynamic_mfd") != "static"
+                self.network_mode == "dynamic_mfd"
                 and self._get_zone_average_speed_from_mfd(zone_id, 0) is not None
             ):
                 continue
@@ -553,6 +581,10 @@ class NetworkBasic(NetworkBase):
                 edge_tt, _ = self.nodes[o_node_index].edges_to[self.nodes[d_node_index]].get_tt_distance()
                 if edge_tt is None or edge_tt <= 0:
                     continue
+                if self.network_mode == "none" and self._current_tt_factor is not None:
+                    edge_tt *= self._current_tt_factor
+                    if edge_tt <= 0:
+                        continue
                 total_distance += edge_distance
                 total_tt += edge_tt
             if total_distance > 0 and total_tt > 0:
@@ -587,6 +619,7 @@ class NetworkBasic(NetworkBase):
                 self._set_edge_tt(edge_index_tuple[0], edge_index_tuple[1], new_tt)
         else:
             self._current_tt_factor = f
+        self._network_tt_source = "network_file_tt"
 
     def _set_edge_tt(self, o_node_index, d_node_index, new_travel_time):
         o_node = self.nodes[o_node_index]
@@ -991,9 +1024,9 @@ class NetworkBasic(NetworkBase):
         :param number_vehicles: number of vehicles currently counted in this zone
         :return: average zone speed or None if no MFD speed is available
         """
-        if zone_id is None or zone_id < 0:
+        if self.network_mode == "none" or zone_id is None or zone_id < 0:
             return None
-        if getattr(self, "network_mode", "dynamic_mfd") == "static":
+        if self.network_mode == "static":
             if getattr(self, "_static_tt_initialized", False):
                 return self._static_mfd_speeds.get(zone_id)
             number_vehicles = 0
@@ -1012,7 +1045,7 @@ class NetworkBasic(NetworkBase):
         use their initialized fixed speed; zones without an MFD use the
         base-edge-TT-equivalent speed without changing individual edge times.
         """
-        if getattr(self, "network_mode", "dynamic_mfd") != "static":
+        if self.network_mode == "dynamic_mfd":
             avg_speed = self._get_zone_average_speed_from_mfd(zone_id, number_vehicles)
             if avg_speed is not None and avg_speed > 0:
                 return avg_speed

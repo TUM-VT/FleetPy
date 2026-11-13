@@ -13,6 +13,7 @@ from scipy.sparse import load_npz
 # src imports
 # -----------
 from src.infra.Zoning import ZoneSystem
+from src.misc.config import normalize_network_mode
 # -------------------------------------------------------------------------------------------------------------------- #
 # global variables
 # ----------------
@@ -32,17 +33,14 @@ class NetworkZoneSystem(ZoneSystem):
         self.road_pricing_policy = None
         self.current_park_costs = {}
         self.current_park_search_durations = {}
-        self.network_mode = str(
-            scenario_parameters.get(G_NETWORK_MODE, "dynamic_mfd")
-        ).strip().lower()
-        if self.network_mode not in {"static", "dynamic_mfd"}:
-            raise ValueError(
-                f"{G_NETWORK_MODE} must be one of ['dynamic_mfd', 'static'], "
-                f"got {self.network_mode!r}"
-            )
+        self.network_mode = normalize_network_mode(scenario_parameters.get(G_NETWORK_MODE))
         self.mfd_parameters_file = None
-        self.mfd_parameters = self._load_mfd_parameters(scenario_parameters)
+        self.mfd_parameters = (
+            {} if self.network_mode == "none" else self._load_mfd_parameters(scenario_parameters)
+        )
         self.mfd_exogenous_density_file = None
+        # Exogenous demand is part of traffic accounting in every mode,
+        # independently of whether MFD equations determine travel times.
         self.mfd_exogenous_density_profiles = self._load_mfd_exogenous_density_profiles(
             scenario_parameters
         )
@@ -51,7 +49,7 @@ class NetworkZoneSystem(ZoneSystem):
         self.mfd_network_lengths_km = {}
 
     def _load_mfd_parameters(self, scenario_parameters):
-        """This method loads the configured parabolic MFD parameters for both network modes.
+        """This method loads the configured parabolic MFD parameters for static/dynamic MFD.
 
         The file is resolved relative to the general zone directory and must
         contain ``zone_id``,
