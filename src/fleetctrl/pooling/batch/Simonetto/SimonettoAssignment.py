@@ -17,6 +17,8 @@ from src.simulation.Vehicles import SimulationVehicle
 
 from src.fleetctrl.pooling.immediate.singleVehicleDARP import solve_single_vehicle_DARP_exhaustive, solve_single_vehicle_DARP_LNS
 
+from src.fleetctrl.pooling.immediate.SelectRV import filter_directionality, filter_least_number_tasks
+
 LOG = logging.getLogger(__name__)
 LARGE_INT = 100000
 MAX_T = 1000000
@@ -60,7 +62,7 @@ class SimonettoAssignment(BatchAssignmentAlgorithmBase):
                     self._max_prqs_exhaustive_DARP = 4
                 else:
                     self._max_prqs_exhaustive_DARP = int(self._max_prqs_exhaustive_DARP)
- 
+
         self._optimisation_solutions = {}
         
     def compute_new_vehicle_assignments(self, sim_time: int, vid_to_list_passed_VRLs: Dict[int, List[VehicleRouteLeg]], veh_objs_to_build: Dict[int, SimulationVehicle] = {}, new_travel_times: bool = False, build_from_scratch: bool = False):
@@ -93,7 +95,7 @@ class SimonettoAssignment(BatchAssignmentAlgorithmBase):
         #2) compute DARPS and cij for RV connections
         t = time.time()
         rid_to_vid_to_cost_and_plan = {}
-        
+
         for rid, vehicle_dict in r2v.items():
             prq = self.active_requests[rid]
             if self.rid_to_consider_for_global_optimisation.get(rid) is None:
@@ -102,8 +104,8 @@ class SimonettoAssignment(BatchAssignmentAlgorithmBase):
                 veh_p = non_repo_veh_plans[vid]
                 veh_obj = self.veh_objs[vid]
                 if len(veh_p.get_involved_request_ids()) <= self._max_prqs_exhaustive_DARP:
-                    new_veh_p, cost = solve_single_vehicle_DARP_exhaustive(veh_obj, self.routing_engine, 
-                                                                                [prq] + [self.active_requests[rid] for rid in veh_p.get_involved_request_ids()], 
+                    new_veh_p, cost = solve_single_vehicle_DARP_exhaustive(veh_obj, self.routing_engine,
+                                                                                [prq] + [self.active_requests[rid] for rid in veh_p.get_involved_request_ids()],
                                                                                 self.fleetcontrol, sim_time, veh_p)
                 else:
                     r_list = insert_prq_in_selected_veh_list([veh_obj], {veh_obj.vid:veh_p}, prq, self.fleetcontrol.vr_ctrl_f, self.routing_engine, self.active_requests, sim_time, self.fleetcontrol.const_bt, self.fleetcontrol.add_bt)
@@ -182,30 +184,41 @@ class SimonettoAssignment(BatchAssignmentAlgorithmBase):
         self._optimisation_solutions = {}
         self.unassigned_requests = {}
         return super().clear_databases()
-        
-    def _computeRV(self, rids_to_compute):
-        """ this function computes all rv-connections from self.requests_to_compute with all active vehicles
-        """
-        veh_locations_to_vid = {}
 
+    def _computeRV(self, rids_to_compute):
+        veh_locations_to_vid = {}
         for vid, veh_obj in self.veh_objs.items():
-            try:
-                veh_locations_to_vid[veh_obj.pos].append(vid)
-            except:
-                veh_locations_to_vid[veh_obj.pos] = [vid]
-        current_time = self.sim_time
+            veh_locations_to_vid.setdefault(veh_obj.pos, []).append(vid)
+
+        rvh = self.fleetcontrol.rv_heuristics
+        n_nearest = rvh.get(G_RA_MAX_VR)        # op_max_VR_con
+        n_dir = rvh.get(G_RVH_DIR, 0)           # op_rvh_nr_direction
+        n_lwl = int(rvh.get(G_RVH_LWL, 0))      # op_rvh_nr_least_load
+        use_heuristic = n_nearest is not None or n_dir > 0 or n_lwl > 0
 
         r2v = {}
         for rid in rids_to_compute:
-            r2v[rid] = {}
             prq = self.active_requests[rid]
             o_pos, _, latest_pu = prq.get_o_stop_info()
-            routing_results = self.routing_engine.return_travel_costs_Xto1(veh_locations_to_vid.keys(), o_pos,
-                                                                            max_cost_value=latest_pu - current_time)
+            routing_results = self.routing_engine.return_travel_costs_Xto1(
+                veh_locations_to_vid.keys(), o_pos, max_cost_value=latest_pu - self.sim_time)
+            vid_to_tt = {}
             for veh_loc, tt, _, _ in routing_results:
                 for vid in veh_locations_to_vid[veh_loc]:
-                    r2v[rid][vid] = tt
+                    vid_to_tt[vid] = tt
 
+            if not use_heuristic:
+                r2v[rid] = vid_to_tt
+                continue
+
+            sorted_vids = sorted(vid_to_tt, key=vid_to_tt.get)            # nach Anfahrtszeit
+            candidates = [self.veh_objs[v] for v in sorted_vids]
+            selected = {self.veh_objs[v] for v in sorted_vids[:n_nearest or 0]}
+            if n_dir > 0:
+                selected.update(filter_directionality(prq, candidates, n_dir, self.routing_engine, selected))
+            if n_lwl > 0:
+                selected.update(filter_least_number_tasks(candidates, n_lwl, selected))
+            r2v[rid] = {v.vid: vid_to_tt[v.vid] for v in selected}
         return r2v
     
     def _solve_assignment_problem_gurobi(self, sim_time, rid_to_vid_to_cost_and_plan):
