@@ -1,20 +1,16 @@
-import os
-import sys
-from enum import Enum # 列挙型、選択肢を固定してタイプミスを防ぐ
-from collections import defaultdict # キーが存在しない時、自動で初期値を作る辞書
-from multiprocessing.connection import PipeConnection # プロセス間通信
-from queue import Queue, Empty # データやり取り用のキューとキューが空の時の例外
-import logging # printの上位互換
-sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)) ))) # add fleetpy path
-
-from src.ml_gym.Observers import AbstractObserver
-from src.ml_gym.Actors import AbstractActor
-
-from typing import List, Union # 型の指定
+from __future__ import annotations
+from enum import Enum
+from collections import defaultdict
+from queue import Queue, Empty
+import logging
+from typing import List, TYPE_CHECKING
+if TYPE_CHECKING:
+    from src.ml_gym.Observers import AbstractObserver
+    from src.ml_gym.Actors import AbstractActor
 
 LOG = logging.getLogger(__name__)
-    
-class Events(Enum): # イベント名を４つ定義し、Event.ML_OBSERVEなどのコードで呼び出すことで、スペルミスを防ぐ
+
+class Events(Enum):
     ML_OBSERVE = "ml_observe",
     ML_ACTION = "ml_action",
     OBSERVE_FLEET_STATE_AFTER_RECEIVING_STATUS_UPDATE = "observe_fleet_state_after_receiving_status_update", # this event is triggered after the fleetcontrol received a new status update of its vehicle and is about to trigger its optimization
@@ -24,7 +20,7 @@ class Events(Enum): # イベント名を４つ定義し、Event.ML_OBSERVEなど
     AFTER_FLEET_UPDATE = "after_fleet_update"
 
 class HookManager:
-    
+
     def __init__(self, in_out_queue_dict: dict[int, tuple[Queue, Queue]] = None):
         """ The HookManager manages the communication of multiple observations and actors at different locations within
         the FleetPy simulation. It is done using specific observers and actors assigned to different events.
@@ -42,6 +38,7 @@ class HookManager:
         self._process_id = None
         # process id -> (in_queue, out_queue)
         self._in_out_queue_dict : dict[int, tuple[Queue, Queue]] = in_out_queue_dict
+        self._observer_names: dict[AbstractObserver, str] = {}
 
     def set_process_id(self, process_id):
         """ Set the process id for the slave process to identify correct communication queue """
@@ -59,7 +56,7 @@ class HookManager:
         self._hooks[event].remove(hook)
 
     def _get_all_hooks_details(self, event: Events = None):
-        observers_dict = defaultdict(list) # 存在しないキーが呼び出されたとき、そのキーの値を空辞書とする
+        observers_dict = defaultdict(list)
         actors_dict = defaultdict(list)
         hook_list = self._hooks.values() if event is None else self._hooks[event]
         for hook in hook_list:
@@ -70,11 +67,21 @@ class HookManager:
                 actors_dict[actor].append(hook)
         return dict(observers_dict), dict(actors_dict)
 
-    def add_observer(self, event: Events, observer: AbstractObserver):
+    def add_observer(self, event: Events, observer: AbstractObserver, name: str = None):
+        registered_name = self._observer_names.get(observer)
+        name = name or registered_name or type(observer).__name__
+
+        if registered_name is not None and registered_name != name:
+            raise ValueError(f"Observer already registered as '{registered_name}'")
+
+        if name in self._observer_names.values() and registered_name != name:
+            raise ValueError(f"Observer name '{name}' already exists")
+
+        self._observer_names[observer] = name
         if event not in self._hooks:
             self.__create_new_hook(event)
         for hook in self._hooks[event]:
-            hook.add_observer(observer)
+            hook.add_observer(observer, name)
 
     def add_actor(self, event: Events, actor: AbstractActor):
         if event not in self._hooks:
@@ -108,16 +115,15 @@ class HookManager:
 
         new_hook = self.__create_new_hook(event)
         for observer in observers:
-            new_hook.add_observer(observer)
+            new_hook.add_observer(observer, self._observer_names[observer])
         for actor in actors:
             new_hook.add_actor(actor)
 
     def trigger(self, event: Events, fleetpy_module, **kwargs):
         in_queue, out_queue = self._in_out_queue_dict[self._process_id] if self._process_id is not None else (None, None)
         if event in self._hooks:
-            # print(f"\ntrigger {event}")
             for h in self._hooks[event]:
-                h.on_event(event, fleetpy_module, self._process_id, in_queue, out_queue)
+                h.on_event(event, fleetpy_module, self._process_id, in_queue, out_queue, **kwargs)
 
     def reply_to_slave_processes(self, block=False, timeout_per_process = None):
         """ Uses the actor object of the master process to the reply to actors of all slave processes """
@@ -144,13 +150,13 @@ class HookManager:
 
 class Hook:
     def __init__(self, event: Events, hook_id: int):
-        self._observers: list[AbstractObserver] = []
+        self._observers: dict[str, AbstractObserver] = {}
         self._actors: list[AbstractActor] = []
         self._event = event
         self._hook_id = hook_id
 
     def get_observes_actors(self):
-        return self._observers, self._actors
+        return list(self._observers.values()), self._actors
 
     def get_hook_id(self):
         return self._hook_id
@@ -162,22 +168,23 @@ class Hook:
                 return actor.compute_action(observations, process_id)
         raise AssertionError(f"The actor {actor_type} for hook id {self._hook_id} was not found. Make sure you are "
                              f"using multiprocessing, otherwise this method should not have been called.")
-    
-    def on_event(self, event, fleetpy_module, process_id = None, in_queue: Queue = None, out_queue: Queue=None):
+
+    def on_event(self, event, fleetpy_module, process_id = None, in_queue: Queue = None, out_queue: Queue=None, **kwargs):
         if event != self._event:
             return
 
         observation = {}
-        for observer in self._observers:
-            observation[observer] = {event: observer.observe(fleetpy_module, event)}
+        for name, observer in self._observers.items():
+            observation[name] = observer.observe(fleetpy_module, event, **kwargs)
 
         for actor in self._actors:
-            actor._act(observation, fleetpy_module, self._hook_id, process_id, in_queue, out_queue)
-    
-    def add_observer(self, observer: AbstractObserver):
-        if observer not in self._observers:
-            self._observers.append(observer)
-            
+            actor._act(observation, fleetpy_module, self._hook_id, process_id, in_queue, out_queue, **kwargs)
+
+    def add_observer(self, observer: AbstractObserver, name: str):
+        if name in self._observers and self._observers[name] is not observer:
+            raise ValueError(f"Observer name '{name}' already exists")
+        self._observers[name] = observer
+
     def add_actor(self, actor: AbstractActor):
         if actor is not self._actors:
             self._actors.append(actor)
@@ -185,5 +192,3 @@ class Hook:
     def remove_actor(self, actor: AbstractActor):
         if actor in self._actors:
             self._actors.remove(actor)
-
-        

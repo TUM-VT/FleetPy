@@ -1,17 +1,19 @@
+from __future__ import annotations
 import sys
 import os
-import numpy as np
 import traceback
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))  # add fleetpy path
 
 from src.misc.init_modules import load_simulation_environment
 from src.ml_gym.hooks_manager import HookManager, Events
-from src.ml_gym.Observers import AbstractObserver
-from src.ml_gym.Actors import AbstractActor
 from threading import Thread
 from queue import Queue, Empty
 import gymnasium as gym
 from abc import ABC, abstractmethod
+from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    from src.ml_gym.Observers import AbstractObserver
+    from src.ml_gym.Actors import AbstractActor
 
 
 def run_single_simulation(scenario_parameters, hooks_manager: HookManager, process_id: int, error_slot: list):
@@ -38,8 +40,8 @@ class FleetPyGym(gym.Env, ABC):
         self._fleetpy_thread: Thread = None
         self._fleetpy_thread_error: list = []
 
-    def register_observer(self, event: Events, observer: AbstractObserver):
-        self._hook_manager.add_observer(event, observer)
+    def register_observer(self, event: Events, observer: AbstractObserver, name: str = None):
+        self._hook_manager.add_observer(event, observer, name)
 
     def register_actor(self, event: Events, actor: AbstractActor):
         self._hook_manager.add_actor(event, actor)
