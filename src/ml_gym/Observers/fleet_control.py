@@ -33,40 +33,33 @@ def _get_plan_user_times(veh_plan: VehiclePlan, fleet_controller: FleetControlBa
 class ImmediateInsertionCandidatePlansObserver(AbstractObserver):
     """Observes insertion candidates, plan distances, user times, pickup delays, and optionally route zones."""
 
-    def __init__(self, od_route_zones: bool = False, additional_plan_info: bool = False):
+    def __init__(self, additional_plan_info: bool = False):
         super().__init__()
-        self.od_route_zones = od_route_zones
         self.additional_plan_info = additional_plan_info
 
-    def observe(self, fleetpy_module, **kwargs):
+    def observe(self, fleetpy_module, event, **kwargs):
         assert isinstance(fleetpy_module, PoolingInsertionHeuristicOnly), "Requires PoolingInsertionHeuristicOnly"
-        self.extract_modules(fleetpy_module)
+        self.extract_modules(fleetpy_module, event)
 
         sim_time = self.fleet_controller.sim_time
         candidate_plans: dict[int, dict[str, tuple[VehiclePlan, float, float]]] = kwargs["candidate_plans"]
+        assert len(candidate_plans) <= 1, "Multiple request candidates observed at once, expected only one."
         prq: PlanRequest = kwargs["plan_req"]
         req_id = prq.get_rid_struct()
 
-        route_zones = None
-        if self.od_route_zones and self.zone_system is not None:
-            route = self.network.return_best_route_1to1(prq.o_pos, prq.d_pos)
-            route_zones = self.zone_system.get_zones_from_route(route or [])
-
         original_plan_info = {}
-        all_plans = {}
+        observation = {"sim_time": sim_time, "rid": prq.rid, "req_origin": prq.o_pos, "req_dest": prq.d_pos}
+        if self.zone_system is not None:
+            observation["req_origin_zone"] = self.zone_system.get_zone_from_pos(prq.o_pos)
+            observation["req_dest_zone"] = self.zone_system.get_zone_from_pos(prq.d_pos)
+            if self.additional_plan_info:
+                route = self.network.return_best_route_1to1(prq.o_pos, prq.d_pos)
+                observation["req_route_zones"] = self.zone_system.get_zones_from_route(route or [])
 
         for rid, plans in candidate_plans.items():
-            rq_plans = {"req_origin": prq.o_pos, "req_dest": prq.d_pos, "vid": [], "delta_cfv": [], "fare": [],
-                        "pickup_delay": []}
-
+            rq_plans = {"vid": [], "delta_cfv": [], "fare": [], "pickup_delay": []}
             if self.additional_plan_info:
                 rq_plans.update({"plan_distance": [], "delta_plan_distance": [], "plan_user_times": [], "delta_plan_user_times": []})
-
-            if self.zone_system is not None:
-                rq_plans["req_origin_zone"] = self.zone_system.get_zone_from_pos(prq.o_pos)
-                rq_plans["req_dest_zone"] = self.zone_system.get_zone_from_pos(prq.d_pos)
-                if route_zones is not None:
-                    rq_plans["req_route_zones"] = route_zones.copy()
 
             for vid, (veh_plan, delta_cfv, fare) in plans.items():
                 pickup_info = veh_plan.get_pax_info(req_id)
@@ -93,10 +86,9 @@ class ImmediateInsertionCandidatePlansObserver(AbstractObserver):
                     rq_plans["delta_plan_distance"].append(plan_distance - original_distance)
                     rq_plans["plan_user_times"].append(plan_user_times)
                     rq_plans["delta_plan_user_times"].append(plan_user_times - original_user_times)
+            observation["plans"] = rq_plans
 
-            all_plans[rid] = rq_plans
-
-        return {"immediate_plans": all_plans, "sim_time": sim_time}
+        return observation
 
 
 class CurrentIdleVehicleObserver(AbstractObserver):
