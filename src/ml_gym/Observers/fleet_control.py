@@ -53,7 +53,8 @@ class ImmediateInsertionCandidatePlansObserver(AbstractObserver):
         req_id = prq.get_rid_struct()
 
         original_plan_info = {}
-        observation = {"sim_time": sim_time, "rid": prq.rid, "req_origin": prq.o_pos, "req_dest": prq.d_pos}
+        observation = {"sim_time": sim_time, "rid": prq.rid, "req_origin": prq.o_pos, "req_dest": prq.d_pos,
+                       "od_distance": prq.init_direct_td, "od_travel_time": prq.init_direct_tt}
         if self.zone_system is not None:
             observation["req_origin_zone"] = self.zone_system.get_zone_from_pos(prq.o_pos)
             observation["req_dest_zone"] = self.zone_system.get_zone_from_pos(prq.d_pos)
@@ -94,6 +95,9 @@ class ImmediateInsertionCandidatePlansObserver(AbstractObserver):
                     rq_plans["plan_user_times"].append(plan_user_times)
                     rq_plans["delta_plan_user_times"].append(plan_user_times - original_user_times)
                     rq_plans["pickup_distance"] = pickup_distance
+                    idx = next(i for i, s in enumerate(veh_plan.list_plan_stops) if rid in s.get_list_boarding_rids())
+                    occupancy = veh_obj.get_nr_pax_without_currently_boarding()
+                    rq_plans['remaining_capacity'] = veh_obj.max_pax - occupancy - sum(s.get_change_nr_pax() for s in veh_plan.list_plan_stops[:idx + 1])
             observation["plans"] = rq_plans
 
         return observation
