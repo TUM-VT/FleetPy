@@ -7,9 +7,10 @@ from src.fleetctrl.FleetControlBase import FleetControlBase
 from src.routing.road.NetworkBase import NetworkBase
 
 
-def _get_plan_distance(veh_obj: SimulationVehicle, veh_plan: VehiclePlan, network: NetworkBase):
-    """Calculates total driving distance through all planned stops."""
+def _get_plan_distance(veh_obj: SimulationVehicle, veh_plan: VehiclePlan, network: NetworkBase, rid=None):
+    """Returns total plan distance and, optionally, distance until pickup."""
     distance = 0.0
+    pickup_distance = None
     last_pos = veh_obj.pos
 
     for stop in veh_plan.list_plan_stops:
@@ -17,7 +18,11 @@ def _get_plan_distance(veh_obj: SimulationVehicle, veh_plan: VehiclePlan, networ
         if pos != last_pos:
             distance += network.return_travel_costs_1to1(last_pos, pos)[2]
             last_pos = pos
-    return distance
+
+        if rid is not None and pickup_distance is None and rid in stop.get_list_boarding_rids():
+            pickup_distance = distance
+
+    return distance if rid is None else (distance, pickup_distance)
 
 
 def _get_plan_user_times(veh_plan: VehiclePlan, fleet_controller: FleetControlBase):
@@ -79,13 +84,14 @@ class ImmediateInsertionCandidatePlansObserver(AbstractObserver):
                                                    _get_plan_user_times(original_plan, self.fleet_controller))
 
                     original_distance, original_user_times = original_plan_info[vid]
-                    plan_distance = _get_plan_distance(veh_obj, veh_plan, self.network)
+                    plan_distance, pickup_distance = _get_plan_distance(veh_obj, veh_plan, self.network)
                     plan_user_times = _get_plan_user_times(veh_plan, self.fleet_controller)
 
                     rq_plans["plan_distance"].append(plan_distance)
                     rq_plans["delta_plan_distance"].append(plan_distance - original_distance)
                     rq_plans["plan_user_times"].append(plan_user_times)
                     rq_plans["delta_plan_user_times"].append(plan_user_times - original_user_times)
+                    rq_plans["pickup_distance"] = pickup_distance
             observation["plans"] = rq_plans
 
         return observation
