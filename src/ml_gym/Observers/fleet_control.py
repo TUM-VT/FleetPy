@@ -87,6 +87,8 @@ class ImmediateInsertionCandidatePlansObserver(AbstractObserver):
                     plan_distance, pickup_distance = _get_plan_distance(veh_obj, veh_plan, self.network)
                     plan_user_times = _get_plan_user_times(veh_plan, self.fleet_controller)
 
+                    rq_plans["plan_distance_cost"].append(veh_obj.distance_cost * plan_distance)
+                    rq_plans["plan_delta_distance_cost"].append(veh_obj.distance_cost * (plan_distance - original_distance))
                     rq_plans["plan_distance"].append(plan_distance)
                     rq_plans["delta_plan_distance"].append(plan_distance - original_distance)
                     rq_plans["plan_user_times"].append(plan_user_times)
