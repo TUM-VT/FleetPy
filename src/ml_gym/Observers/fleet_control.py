@@ -5,6 +5,7 @@ from src.fleetctrl.planning.VehiclePlan import VehiclePlan
 from src.simulation.Vehicles import SimulationVehicle
 from src.fleetctrl.FleetControlBase import FleetControlBase
 from src.routing.road.NetworkBase import NetworkBase
+from collections import defaultdict
 
 
 def _get_plan_distance(veh_obj: SimulationVehicle, veh_plan: VehiclePlan, network: NetworkBase, rid=None):
@@ -53,8 +54,10 @@ class ImmediateInsertionCandidatePlansObserver(AbstractObserver):
         req_id = prq.get_rid_struct()
 
         original_plan_info = {}
+        nominal_fare = self.fleet_controller.base_fare + self.fleet_controller.dist_fare * prq.init_direct_td
         observation = {"sim_time": sim_time, "rid": prq.rid, "req_origin": prq.o_pos, "req_dest": prq.d_pos,
-                       "od_distance": prq.init_direct_td, "od_travel_time": prq.init_direct_tt}
+                       "od_distance": prq.init_direct_td, "od_travel_time": prq.init_direct_tt,
+                       "nominal_fare": nominal_fare}
         if self.zone_system is not None:
             observation["req_origin_zone"] = self.zone_system.get_zone_from_pos(prq.o_pos)
             observation["req_dest_zone"] = self.zone_system.get_zone_from_pos(prq.d_pos)
@@ -63,17 +66,13 @@ class ImmediateInsertionCandidatePlansObserver(AbstractObserver):
                 observation["req_route_zones"] = self.zone_system.get_zones_from_route(route or [])
 
         for rid, plans in candidate_plans.items():
-            rq_plans = {"vid": [], "delta_cfv": [], "fare": [], "pickup_delay": []}
-            if self.additional_plan_info:
-                rq_plans.update({"plan_distance": [], "delta_plan_distance": [], "plan_user_times": [], "delta_plan_user_times": []})
-
+            rq_plans = defaultdict(list)
             for vid, (veh_plan, delta_cfv, fare) in plans.items():
                 pickup_info = veh_plan.get_pax_info(req_id)
                 pickup_delay = pickup_info[0] - prq.rq_time if pickup_info else None
 
                 rq_plans["vid"].append(vid)
                 rq_plans["delta_cfv"].append(delta_cfv)
-                rq_plans["fare"].append(fare)
                 rq_plans["pickup_delay"].append(pickup_delay)
 
                 if self.additional_plan_info:
@@ -85,7 +84,7 @@ class ImmediateInsertionCandidatePlansObserver(AbstractObserver):
                                                    _get_plan_user_times(original_plan, self.fleet_controller))
 
                     original_distance, original_user_times = original_plan_info[vid]
-                    plan_distance, pickup_distance = _get_plan_distance(veh_obj, veh_plan, self.network)
+                    plan_distance, pickup_distance = _get_plan_distance(veh_obj, veh_plan, self.network, req_id)
                     plan_user_times = _get_plan_user_times(veh_plan, self.fleet_controller)
 
                     rq_plans["plan_distance_cost"].append(veh_obj.distance_cost * plan_distance)
@@ -94,11 +93,11 @@ class ImmediateInsertionCandidatePlansObserver(AbstractObserver):
                     rq_plans["delta_plan_distance"].append(plan_distance - original_distance)
                     rq_plans["plan_user_times"].append(plan_user_times)
                     rq_plans["delta_plan_user_times"].append(plan_user_times - original_user_times)
-                    rq_plans["pickup_distance"] = pickup_distance
+                    rq_plans["pickup_distance"].append(pickup_distance)
                     idx = next(i for i, s in enumerate(veh_plan.list_plan_stops) if rid in s.get_list_boarding_rids())
                     occupancy = veh_obj.get_nr_pax_without_currently_boarding()
-                    rq_plans['remaining_capacity'] = veh_obj.max_pax - occupancy - sum(s.get_change_nr_pax() for s in veh_plan.list_plan_stops[:idx + 1])
-            observation["plans"] = rq_plans
+                    rq_plans['remaining_capacity'].append(veh_obj.max_pax - occupancy - sum(s.get_change_nr_pax() for s in veh_plan.list_plan_stops[:idx + 1]))
+            observation["plans"] = dict(rq_plans)
 
         return observation
 
