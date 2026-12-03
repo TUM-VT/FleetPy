@@ -43,8 +43,8 @@ class FleetPyGym(gym.Env, ABC):
     def register_observer(self, event: Events, observer: AbstractObserver, name: str = None):
         self._hook_manager.add_observer(event, observer, name)
 
-    def register_actor(self, event: Events, actor: AbstractActor):
-        self._hook_manager.add_actor(event, actor)
+    def register_actor(self, event: Events, actor: AbstractActor, observe_all_events: bool = False):
+        self._hook_manager.add_actor(event, actor, observe_all_events)
 
     def reset(self, *, seed=None, options=None):
         self._fleetpy_thread_error = []
