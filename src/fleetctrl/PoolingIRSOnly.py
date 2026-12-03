@@ -67,7 +67,7 @@ class PoolingInsertionHeuristicOnly(FleetControlBase):
 
         self.flm_excluded_vid = {} # flm rid -> [vid]
         self.selected_plan_from_actor: dict[int, VehiclePlan] = {}
-        self.modified_fare: dict[tuple(str, VehiclePlan), float] = {}
+        self.modified_fare: dict[tuple[int, VehiclePlan], float] = {}
 
     def receive_status_update(self, vid, simulation_time, list_finished_VRL, force_update=True):
         """This method can be used to update plans and trigger processes whenever a simulation vehicle finished some
@@ -143,11 +143,12 @@ class PoolingInsertionHeuristicOnly(FleetControlBase):
             if len(list_tuples) > 0:
                 (vid, vehplan, delta_cfv) = min(list_tuples, key=lambda x:x[2])
                 if self.hook_manager is not None:
-                    fare = self._compute_fare(sim_time, prq, vehplan)
-                    candidate_plans = {prq.rid: {vid: (plan, cfv, fare) for vid, plan, cfv in list_tuples}}
+                    candidate_plans = {prq.rid: {vid: (plan, cfv) for vid, plan, cfv in list_tuples}}
                     self.hook_manager.trigger(Events.BEFORE_IMMEDIATE_OFFER, self, plan_req = prq, candidate_plans=candidate_plans)
-                    if self.selected_plan_from_actor:
+                    if prq.get_rid() in self.selected_plan_from_actor:
                         vehplan = self.selected_plan_from_actor[prq.get_rid()]
+                    else:
+                        LOG.warning(f"Hook manager triggered for {prq.rid} but no plan selected by actor, using best candidate plan from insertion heuristic")
                 self.tmp_assignment[rid_struct] = vehplan
                 offer = self._create_user_offer(prq, sim_time, vehplan)
 

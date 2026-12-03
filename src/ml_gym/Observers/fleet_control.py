@@ -48,7 +48,7 @@ class ImmediateInsertionCandidatePlansObserver(AbstractObserver):
         self.extract_modules(fleetpy_module, event)
 
         sim_time = self.fleet_controller.sim_time
-        candidate_plans: dict[int, dict[str, tuple[VehiclePlan, float, float]]] = kwargs["candidate_plans"]
+        candidate_plans: dict[int, dict[str, tuple[VehiclePlan, float]]] = kwargs["candidate_plans"]
         assert len(candidate_plans) <= 1, "Multiple request candidates observed at once, expected only one."
         prq: PlanRequest = kwargs["plan_req"]
         req_id = prq.get_rid_struct()
@@ -67,7 +67,7 @@ class ImmediateInsertionCandidatePlansObserver(AbstractObserver):
 
         for rid, plans in candidate_plans.items():
             rq_plans = defaultdict(list)
-            for vid, (veh_plan, delta_cfv, fare) in plans.items():
+            for vid, (veh_plan, delta_cfv) in plans.items():
                 pickup_info = veh_plan.get_pax_info(req_id)
                 pickup_delay = pickup_info[0] - prq.rq_time if pickup_info else None
 
