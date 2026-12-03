@@ -130,3 +130,23 @@ class CurrentIdleVehicleObserver(AbstractObserver):
 
         return observation
 
+
+class UserResponseObserver(AbstractObserver):
+    """Observes user response to offers. """
+
+    def __init__(self, additional_plan_info: bool = False):
+        super().__init__()
+        self.additional_plan_info = additional_plan_info
+
+    def observe(self, fleetpy_module, event, **kwargs):
+        from src.ml_gym.hooks_manager import Events
+
+        assert event == Events.AFTER_USER_DECISION, "UserResponseObserver can only be used with the event AFTER_USER_DECISION"
+        self.extract_modules(fleetpy_module, event)
+
+        observation = {"user_decision": kwargs["user_decision"],
+                       "rid": kwargs["rid"],
+                       "sim_time": self.fleet_controller.sim_time
+                       }
+        return observation
+

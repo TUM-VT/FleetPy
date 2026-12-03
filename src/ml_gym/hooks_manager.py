@@ -16,6 +16,7 @@ class Events(Enum):
     OBSERVE_FLEET_STATE_AFTER_RECEIVING_STATUS_UPDATE = "observe_fleet_state_after_receiving_status_update", # this event is triggered after the fleetcontrol received a new status update of its vehicle and is about to trigger its optimization
     OBSERVE_BEFORE_REPOSITIONING = "observe_bevore_repositioning" # this event is triggered directly before the repositioning algorithm would calculate new repositioning trips
     BEFORE_IMMEDIATE_OFFER = "before_immediate_offer"
+    AFTER_USER_DECISION = "after_user_decision"
     AFTER_NETWORK_UPDATE_STEP = "after_network_update_step"
     AFTER_FLEET_UPDATE = "after_fleet_update"
 

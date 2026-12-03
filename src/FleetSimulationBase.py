@@ -1,6 +1,7 @@
 # -------------------------------------------------------------------------------------------------------------------- #
 # standard distribution imports
 # -----------------------------
+from __future__ import annotations
 import importlib
 import logging
 import random
@@ -742,6 +743,8 @@ class FleetSimulationBase:
         # The op_id/chosen_operator should be clearly defined: 
         # 0-n are amod operators, -1 is the rejection, -2 is the pt operator, None is undecided
         chosen_operator = rq_obj.choose_offer(self.scenario_parameters, sim_time)
+        if self.hook_manager is not None:
+            self.hook_manager.trigger(Events.AFTER_USER_DECISION, self, user_decision=chosen_operator, rid=rq_obj.rid)
         LOG.debug(f" -> chosen operator: {chosen_operator}")
         if chosen_operator is None: # undecided
             if rq_obj.leaves_system(sim_time):
