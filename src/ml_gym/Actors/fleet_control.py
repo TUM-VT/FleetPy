@@ -1,19 +1,14 @@
-from abc import abstractmethod
-from src.ml_gym.MLClasses.MLZoneBasedRepositioning import MLZoneBasedRepositioning
-from src.ml_gym.MLClasses.RLPricingIRSOnly import RLPricingIRSOnly
 from src.fleetctrl.PoolingIRSOnly import PoolingInsertionHeuristicOnly
 from src.ml_gym.Actors import AbstractActor
 import random, logging
 from queue import Queue
-from typing import TYPE_CHECKING
-from src.fleetctrl.planning.PlanRequest import PlanRequest
 from src.fleetctrl.planning.VehiclePlan import VehiclePlan
 
 LOG = logging.getLogger(__name__)
 
 class ImmediateVehPlanSelector(AbstractActor):
 
-    def compute_action(self, observation, process_id, **kwargs) -> tuple[str, str, float]:
+    def compute_action(self, observation, process_id, **kwargs) -> tuple[object, int, float]:
         raise NotImplementedError("The compute_action method not implemented!. If you are using FleetPy as "
                                   "gymnasium.Env then the code should not have reached here. Otherwise, if you want to"
                                   "manually calculate the action, then override this method with you custom logic")
@@ -28,6 +23,6 @@ class ImmediateVehPlanSelector(AbstractActor):
 
         rid, vid, new_fare = self._compute_action_via_master_process(observation, hook_id, process_id, in_queue, out_queue)
         plans: dict[str, dict[str, tuple[VehiclePlan, float, float]]] = kwargs["candidate_plans"]
-        veh_plan = plans["rid"]["vid"][0]
+        veh_plan = plans[rid][vid][0]
         fleet_controller.set_best_candidate_plan(rid, vid, veh_plan, new_fare)
 
