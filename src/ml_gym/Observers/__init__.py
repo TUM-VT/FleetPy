@@ -1,10 +1,13 @@
+from __future__ import annotations
 from abc import abstractmethod, ABC
-from src.fleetctrl.FleetControlBase import FleetControlBase
-from src.fleetctrl.repositioning.RepositioningBase import RepositioningBase
-from src.infra.Zoning import ZoneSystem
-from src.routing.road.NetworkBase import NetworkBase
-from src.FleetSimulationBase import FleetSimulationBase
-from src.ml_gym.hooks_manager import Events
+from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    from src.fleetctrl.FleetControlBase import FleetControlBase
+    from src.fleetctrl.repositioning.RepositioningBase import RepositioningBase
+    from src.infra.Zoning import ZoneSystem
+    from src.routing.road.NetworkBase import NetworkBase
+    from src.FleetSimulationBase import FleetSimulationBase
+    from src.ml_gym.hooks_manager import Events
 
 
 class AbstractObserver(ABC):
@@ -27,6 +30,10 @@ class AbstractObserver(ABC):
 
     def extract_modules(self, fleetpy_module, event: Events):
         """ It is a helper method to extracts various other modules depending on the calling fleetpy module for observation """
+
+        from src.fleetctrl.FleetControlBase import FleetControlBase
+        from src.fleetctrl.repositioning.RepositioningBase import RepositioningBase
+        from src.FleetSimulationBase import FleetSimulationBase
 
         if isinstance(fleetpy_module, FleetControlBase):
             self.fleet_controller = fleetpy_module

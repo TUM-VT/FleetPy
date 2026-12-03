@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import random
 from abc import abstractmethod, ABC
 import logging
@@ -10,10 +9,9 @@ import pandas as pd
 from src.fleetctrl.planning.VehiclePlan import RoutingTargetPlanStop
 from src.misc.globals import *
 from src.misc.init_modules import load_forecast_model
-from src.ml_gym.hooks_manager import Events
-
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
+    from src.ml_gym.hooks_manager import Events
     from src.fleetctrl.FleetControlBase import FleetControlBase
     from src.fleetctrl.forecast.ForecastZoneSystemBase import ForecastZoneSystemBase
 LOG = logging.getLogger(__name__)
