@@ -26,6 +26,8 @@ def run_single_simulation(scenario_parameters, hooks_manager: HookManager, proce
         # instead of hanging forever on a queue that will never receive data.
         error_slot.append(e)
         traceback.print_exc()
+    finally:
+        hooks_manager.notify_simulation_end(process_id)
 
 
 class FleetPyGym(gym.Env, ABC):
@@ -48,6 +50,7 @@ class FleetPyGym(gym.Env, ABC):
 
     def reset(self, *, seed=None, options=None):
         self._fleetpy_thread_error = []
+        self._hook_manager.clear_observations()
         # daemon=True: only the main thread receives Ctrl+C/SIGINT in CPython, so on
         # interrupt this simulation thread would otherwise keep running (typically stuck
         # forever waiting on in_queue.get() for an action the dead main thread will never
@@ -76,24 +79,13 @@ class FleetPyGym(gym.Env, ABC):
         """ Implement this method to calculate the reward based on the received observation and the action taken by the agent """
         pass
 
-    def _poll_for_observation(self, process_id, poll_timeout=1):
-        """ Poll for the next observation, checking after every timeout whether the FleetPy
-        simulation thread is still alive. Returns (observation, actor_type, thread_ended)
-        instead of blocking forever on a queue that a dead thread will never fill again. If
-        the thread died because of an unhandled exception, that exception is re-raised here
-        so a crash actually surfaces instead of hanging or being silently treated as a
-        normal episode end. """
-        while True:
-            try:
-                observation, actor_type = self._hook_manager.get_observations(process_id=process_id, timeout=poll_timeout)
-                return observation, actor_type, False
-            except Empty:
-                if not self._fleetpy_thread.is_alive():
-                    if self._fleetpy_thread_error:
-                        raise RuntimeError(
-                            "FleetPy simulation thread crashed"
-                        ) from self._fleetpy_thread_error[0]
-                    return None, None, True
+    def _poll_for_observation(self, process_id):
+        observation, actor_type, done = self._hook_manager.get_observations(process_id)
+        if done:
+            self._fleetpy_thread.join()
+            if self._fleetpy_thread_error:
+                raise RuntimeError("FleetPy simulation thread crashed") from self._fleetpy_thread_error[0]
+        return observation, actor_type, done
 
     def step(self, action):
         self._hook_manager.send_actor_response(0, action)

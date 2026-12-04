@@ -46,6 +46,10 @@ class HookManager:
         """ Set the process id for the slave process to identify correct communication queue """
         self._process_id = process_id
 
+    def notify_simulation_end(self, process_id):
+        out_queue = self._in_out_queue_dict[process_id][1]
+        out_queue.put((process_id, "sim_ended", None, self._latest_observations.copy()))
+
     def __create_new_hook(self, event: Events):
         new_hook = Hook(event, self._hook_id_count)
         self._hooks[event] = [new_hook]
@@ -148,7 +152,10 @@ class HookManager:
     def get_observations(self, process_id, block=True, timeout=None):
         out_queue = self._in_out_queue_dict[process_id][1]
         process_id, hook_id, actor_type, observations = out_queue.get(block, timeout)
-        return observations, actor_type
+        # If the hook_id is "sim_ended", it means that message is sent via the notify_simulation_end method and
+        # the simulation has ended, so we set done to True
+        done = hook_id == "sim_ended"
+        return observations, actor_type, done
 
     def send_actor_response(self, process_id, action):
         in_queue = self._in_out_queue_dict[process_id][0]
