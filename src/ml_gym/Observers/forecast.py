@@ -52,9 +52,12 @@ class FutureRequestsObserver(AbstractObserver):
 
     def observe(self, fleetpy_module, event, **kwargs):
         self.extract_modules(fleetpy_module, event)
+        #TODO: The following line is temporary solution and will be removed later
+        self.zone_system = (self.repositioning.zone_system if self.repositioning is not None else
+                            getattr(self.fleet_controller, "forecast_zones", self.zone_system))
         assert isinstance(self.zone_system, ForecastZoneSystemBase), (f"The observer {self} can only be used with zone "
                                                                       f"forecast. Current zone type: {self.zone_system}")
-        sim_time = self.repositioning.sim_time
+        sim_time = self.fleet_controller.sim_time
         trip_origin_forecasts = self.zone_system.get_trip_departure_forecasts(sim_time, sim_time + self.horizon)
         trips_dest_forecasts = self.zone_system.get_trip_arrival_forecasts(sim_time, sim_time + self.horizon)
 

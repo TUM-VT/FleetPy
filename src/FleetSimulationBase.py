@@ -464,6 +464,14 @@ class FleetSimulationBase:
                 self.operators.append(OpClass)
             if self.operators[-1].repo is not None and self.operators[-1].repo.zone_system is not None:
                 self.operators[-1].repo.zone_system.register_demand_ref(self.demand)
+            #TODO: The following line is temporary solution and will be removed later once forecast zones are clarified
+            elif operator_attributes.get(G_RA_FC_TYPE) and op_dir_names.get(G_DIR_ZONES):
+                from src.misc.init_modules import load_forecast_model
+                fc_class = load_forecast_model(operator_attributes[G_RA_FC_TYPE])
+                fc = fc_class(op_dir_names[G_DIR_ZONES], self.scenario_parameters,
+                              op_dir_names, operator_attributes)
+                fc.register_demand_ref(self.demand)
+                self.operators[-1].forecast_zones = fc
         veh_type_f = os.path.join(self.dir_names[G_DIR_OUTPUT], "2_vehicle_types.csv")
         if len(veh_type_list) != 0:
             veh_type_df = pd.DataFrame(veh_type_list, columns=[G_V_OP_ID, G_V_VID, G_V_TYPE])
