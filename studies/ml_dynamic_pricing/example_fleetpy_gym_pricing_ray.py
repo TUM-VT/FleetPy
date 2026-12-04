@@ -256,7 +256,11 @@ class FleetPyPricingRL(FleetPyGym):
         return translated, reward, done, False, self.transition.copy()
 
 
-
+def initialize_worker():
+    import sys
+    fleetpy_path = str(Path(__file__).resolve().parents[2])
+    sys.path.insert(0, fleetpy_path)
+    print(f"Initializing environment on worker. Added path {fleetpy_path}")
 
 if __name__ == '__main__':
     env_config = {
@@ -285,7 +289,7 @@ if __name__ == '__main__':
             _, _, done, _, _ = env.step(0)
 
     else:
-        ray.init()
+        ray.init(runtime_env={'worker_process_setup_hook': initialize_worker,})
 
         module_spec = RLModuleSpec(module_class=FleetPyPPOModule, model_config=model_config)
 
