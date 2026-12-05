@@ -160,6 +160,10 @@ class SUMOcontrolledSim(FleetSimulationBase):
         for op_id in range(self.n_op):
             operator_attributes = self.list_op_dicts[op_id]
             operator_module_name = operator_attributes[G_OP_MODULE]
+            # Mirrors FleetSimulationBase: the operator's own folders (e.g. its forecast) on top
+            # of the global ones; without them a forecast zone system finds no forecast folder.
+            op_dir_names = self.dir_names.copy()
+            op_dir_names.update(self.dir_names.get(f"op_{op_id}", {}))
             self.op_output[op_id] = []  # shared list among vehicles
             if not operator_module_name == "LinebasedFleetControl":
                 fleet_composition_dict = operator_attributes[G_OP_FLEET]
@@ -177,7 +181,7 @@ class SUMOcontrolledSim(FleetSimulationBase):
                         vid += 1
                 OpClass: FleetControlBase = load_fleet_control_module(operator_module_name)
                 self.operators.append(OpClass(op_id, operator_attributes, list_vehicles, self.routing_engine, self.zones,
-                                            self.scenario_parameters, self.dir_names, self.charging_operator_dict["op"].get(op_id, None), list(self.charging_operator_dict["pub"].values())))
+                                            self.scenario_parameters, op_dir_names, self.charging_operator_dict["op"].get(op_id, None), list(self.charging_operator_dict["pub"].values())))
             else:
                 from dev.fleetctrl.LinebasedFleetControl import LinebasedFleetControl
                 OpClass = LinebasedFleetControl(op_id, self.gtfs_data_dir, self.routing_engine, self.zones, self.scenario_parameters, self.dir_names, self.charging_operator_dict["op"].get(op_id, None), list(self.charging_operator_dict["pub"].values()))
