@@ -155,6 +155,30 @@ def create_data_path_list(constant_configs, scenario_configs, study_name):
                         list_data_files.append(Path(os.path.join(dir_names[G_DIR_INFRA], val)))
                     elif param == G_NW_DYNAMIC_F:
                         continue # already in network
+                    elif param == G_MFD_PARAMETERS_F:
+                        val_str = str(val).strip()
+                        if not val_str or not dir_names.get(G_DIR_ZONES):
+                            continue
+                        p = Path(val_str) if os.path.isabs(val_str) else Path(os.path.join(os.path.dirname(dir_names[G_DIR_ZONES]), val_str))
+                        list_data_files.append(p)
+                    elif param == G_MFD_EXOGENOUS_DENSITY_F:
+                        val_str = str(val).strip()
+                        if not val_str or not dir_names.get(G_DIR_ZONES):
+                            continue
+                        p = Path(val_str) if os.path.isabs(val_str) else Path(os.path.join(dir_names[G_DIR_ZONES], val_str))
+                        list_data_files.append(p)
+                    elif param == G_RP_TARIFF_SCHEDULE_F:
+                        val_str = str(val).strip()
+                        if not val_str:
+                            continue
+                        if os.path.isabs(val_str):
+                            list_data_files.append(Path(val_str))
+                        else:
+                            zone_candidate = os.path.join(dir_names.get(G_DIR_ZONES, ""), val_str)
+                            if dir_names.get(G_DIR_ZONES) and os.path.isfile(zone_candidate):
+                                list_data_files.append(Path(zone_candidate))
+                            else:
+                                list_data_files.append(Path(os.path.join(dir_names[G_DIR_MAIN], val_str)))
                     elif param.endswith("_file") or param.endswith("f"):
                         print(dir_names)
                         print(scenario_parameters)
@@ -174,7 +198,8 @@ def create_study_path_list(study_folder):
     list_files = []
     for file_path in Path(study_folder).rglob('*'):
         if os.path.isfile(file_path):
-            if 'results' not in file_path.parts:
+            rel_parts = file_path.relative_to(study_folder).parts
+            if rel_parts and rel_parts[0] not in ('results', 'data'):
                 list_files.append(file_path)
     print(f" ... found {len(list_files)} study files.")
     return list_files
