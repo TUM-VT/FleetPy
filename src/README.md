@@ -23,7 +23,7 @@ The extended simulation step follows this order:
 6. Refresh the active road-pricing state where the simulation environment
    invokes a pricing update.
 7. Notify fleet controllers when network travel times changed.
-8. Inject optional background-PV demand and process new traveller requests.
+8. Process new traveller requests.
 
 ## Network and routing changes
 
@@ -139,14 +139,6 @@ logical request:
 Physical fleet size, vehicle movement, assignment, capacity, utilization, and
 vehicle-kilometre calculations remain unweighted.
 
-### Optional background-PV rows
-
-`Demand` can classify rows with `rq_pv == 1` as fixed background traffic when
-`rq_pv_as_background` is enabled. These rows are scheduled directly on the
-network and do not create traveller objects or enter mode choice. The default
-is disabled, so all valid demand rows continue through the configured traveller
-model unless the scenario opts in.
-
 ### Multinomial mode choice
 
 `MultinomialLogitRequest` adds one joint choice set containing available MoD
@@ -255,7 +247,7 @@ Physical operator and vehicle metrics remain unweighted.
 | Area | Keys |
 | --- | --- |
 | Network | `network_mode`, `nw_dynamic_f`, `mfd_parameters_file`, `mfd_exogenous_density_file` |
-| Demand scaling | `wrq`, `rq_pv_as_background` |
+| Demand scaling | `wrq` |
 | Mode choice | `beta_time`, `beta_money`, `log_alpha`, `mode_choice_asc_pv`, `mode_choice_asc_walk`, `mode_choice_asc_bike`, `mode_choice_asc_pt`, `mode_choice_asc_mod`, `private_vehicle_full_costs_per_m`, `private_vehicle_parking_fare`, `walking_speed`, `biking_speed` |
 | Road pricing | `road_pricing_method`, `rp_static_toll_coeff_dict`, `rp_static_toll_coeff_file`, `rp_base_toll_coeff`, `rp_max_toll_coeff`, `rp_update_interval`, `rp_mfd_fallback`, `rp_charge_type`, `rp_tariff_basis`, `rp_tariff_schedule_file`, `rp_tariff_update_interval` |
 | Destination gating | `op_mod_destination_gating`, `op_mod_destination_gating_close_ratio`, `op_mod_destination_gating_open_ratio` |
@@ -264,10 +256,9 @@ Physical operator and vehicle metrics remain unweighted.
 
 | Source area | Main responsibility of the change |
 | --- | --- |
-| `FleetSimulationBase.py` | Input validation, policy initialization, weighted traffic synchronization, background-PV routing, mode-decision handling, and traffic output |
-| `BatchOfferSimulation.py`, `ImmediateDecisionsSimulation.py` | Network, pricing, controller-refresh, background-demand, and request-processing order |
-| `BrokerSimulation.py`, `RLBatchOfferSimulation.py` | Background-demand injection in the normal network/request update sequence |
-| `demand/TravelerModels.py`, `demand/demand.py` | Multimodal choice, request weights and costs, selected-mode output, and optional background traffic |
+| `FleetSimulationBase.py` | Input validation, policy initialization, weighted traffic synchronization, mode-decision handling, and traffic output |
+| `BatchOfferSimulation.py`, `ImmediateDecisionsSimulation.py` | Network, pricing, controller-refresh, and request-processing order |
+| `demand/TravelerModels.py` | Multimodal choice, request weights and costs, and selected-mode output |
 | `infra/NetworkZoning.py`, `infra/Zoning.py` | MFD loading, density/speed/critical-state calculation, node-zone lookup, and policy interfaces |
 | `infra/RoadPricing.py` | Static, myopic MFD-responsive, and scheduled PV tariff policies |
 | `routing/NetworkBase.py`, `routing/NetworkBasic.py`, `routing/NetworkBasicCpp.py`, `routing/NetworkTTMatrix.py` | Weighted route registration, zonal PV queues, MFD edge travel times, static mode, C++ updates, and traffic snapshots |

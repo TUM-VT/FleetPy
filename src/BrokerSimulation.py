@@ -124,7 +124,6 @@ class BrokerDecisionSimulation(FleetSimulationBase):
         last_time = sim_time - self.time_step
         if last_time < self.start_time:
             last_time = None
-        self._assign_new_background_routes(sim_time, since=last_time)
         list_new_traveler_rid_obj = self.demand.get_new_travelers(sim_time, since=last_time)
         # 3)
         for rid, rq_obj in list_undecided_travelers + list_new_traveler_rid_obj:

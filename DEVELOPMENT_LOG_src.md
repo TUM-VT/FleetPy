@@ -43,30 +43,22 @@ references; historical line numbers and old snapshots are not authoritative.
 
 - Initialization validates `wrq` as a positive finite value with default
   `1.0` and stores the explicit value in the result configuration.
-- Selected PV routes and optional background-PV demand are registered through
+- Selected PV routes are registered through
   `assign_route_to_network` with `self.request_weight`.
 - Moving MoD positions are synchronized with the routing engine using the same
   equivalent-vehicle weight. Vehicle objects, assignments, capacity, movement,
   and status updates remain physical and unreplicated.
 
-### Background-demand injection and traffic output
+### Zone-speed traffic output
 
-- `_assign_new_background_routes` obtains due background trips from
-  `Demand.get_new_background_trips`, computes each OD route, and calls
-  `assign_route_to_network(route, trip_time, arrival_time, self.request_weight)`.
-  These trips enter the PV priority queues without creating traveler records.
-- Initialization, injection, and skipped-route messages use the term
-  `background` in the runtime log.
 - `record_stats` asks routing engines that provide
   `write_zone_speed_timeseries` to write `zone_speed_timeseries.csv` into the
   active result directory.
 
-## `src/ImmediateDecisionsSimulation.py`, `src/BatchOfferSimulation.py`, `src/BrokerSimulation.py`, and `src/RLBatchOfferSimulation.py`
+## `src/ImmediateDecisionsSimulation.py` and `src/BatchOfferSimulation.py`
 
 ### Network, traffic, and request-processing sequence
 
-- The simulation environments invoke background-demand injection after the
-  network update and before broker processing of new requests.
 - The Immediate and Batch environments integrate the network/pricing update
   and fleet-controller notification into their request-processing sequence.
   Moving MoD positions are synchronized before the congestion update; fleet
@@ -437,23 +429,6 @@ unit used by `beta_money`. `log_alpha` is a separate Logit scale factor.
   MoD offers using waiting, driving time, and fare. The chosen MoD offer's
   toll remains separately recorded. This earlier maximum-utility model is
   distinct from the MNL utilities and scale described above.
-
-## `src/demand/demand.py`
-
-### Optional background-PV demand
-
-- `rq_pv_as_background` defaults to `False`. Valid demand rows, including
-  rows marked `rq_pv == 1`, therefore enter the configured traveler model by
-  default.
-- When the switch is enabled, `Demand.load_demand_file` classifies rows whose
-  numeric `rq_pv` equals one as background traffic. These rows do not create
-  travelers or enter mode choice. Missing/blank markers, other values, and
-  files without the column retain ordinary request behavior.
-- Background rows are grouped in `future_background_trips` using their
-  simulation-step-rounded `rq_time`. `get_new_background_trips` releases
-  them with the same time-step semantics as ordinary requests.
-- Classification does not itself scale demand. Network injection applies the
-  representative route weight in `FleetSimulationBase`.
 
 ## `src/fleetctrl/PoolingIRSOnly.py`
 
