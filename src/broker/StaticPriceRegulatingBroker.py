@@ -7,8 +7,11 @@ import pandas as pd
 
 # additional module imports (> requirements)
 # ------------------------------------------
-from BrokerBasic import BrokerBasic
-
+# from BrokerBasic import BrokerBasic
+from src.broker.BrokerBasic import BrokerBasic
+from src.infra.Zoning import ZoneSystem
+from src.fleetctrl.FleetControlBase import FleetControlBase
+from src.demand.TravelerModels import RequestBase
 # src imports
 # -----------
 if tp.TYPE_CHECKING:
@@ -56,14 +59,17 @@ class StaticPriceRegulatingBroker(BrokerBasic):
         """
         super().__init__(n_amod_op, amod_operators)
         self.zone_system: ZoneSystem = zone_system
-        self.subsidy_df: pd.DataFrame = pd.read_csv(od_subsidy_csv_f)
-        self.subsidy_df.set_index("[origin_zone, destination_zone]", inplace=True)
+        self.subsidy_df: pd.DataFrame = pd.read_csv(od_subsidy_csv_f) # in dollars
+        self.subsidy_df.set_index(["origin_zone", "destination_zone"], inplace=True)
         self.rq2od: tp.Dict[int, tp.Tuple[int, int]] = {}  # maps request id to origin and destination zone
+        import geopandas as gpd
+        self.community_district_dict = {boro_cd: index + 1 for index, boro_cd in enumerate(gpd.read_file(os.path.join(self.zone_system.zone_general_dir, "NYC_Community_Districts.shp"))["BoroCD"])} #### TO-DO : correct 2_zone_systems so we don't have to translate BoroCD here
+
 
     def inform_request(self, rid: int, rq_obj: RequestBase, sim_time: int):
         super().inform_request(rid, rq_obj, sim_time)
-        self.rq2od[rid] = (self.zone_system.get_zone_from_pos(rq_obj.o_pos),
-                           self.zone_system.get_zone_from_pos(rq_obj.d_pos))
+        self.rq2od[rid] = (self.community_district_dict[self.zone_system.get_zone_from_pos(rq_obj.o_pos)],
+                           self.community_district_dict[self.zone_system.get_zone_from_pos(rq_obj.d_pos)])
 
 
     def collect_offers(self, rid: int) -> tp.Dict[int, 'RequestBase']:
@@ -74,7 +80,9 @@ class StaticPriceRegulatingBroker(BrokerBasic):
         amod_offers = {}
         for op_id in range(self.n_amod_op):
             amod_offer = self.amod_operators[op_id].get_current_offer(rid)
-            amod_offer.fare -= rq_subsidy
+            if type(amod_offer.fare) == int or type(amod_offer.fare) == float:
+                amod_offer.fare -= rq_subsidy*100 # fare in cents
+                amod_offer.fare = max(amod_offer.fare, 0)
             LOG.debug(f"amod offer {amod_offer}")
             if amod_offer is not None:
                 amod_offers[op_id] = amod_offer
