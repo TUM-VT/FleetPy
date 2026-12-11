@@ -852,7 +852,11 @@ class ExternallyControlledVehicle(ExternallyMovingSimulationVehicle):
         self._route_update_needed = False # set true if new route available or vehicle doesnt move on planned route
         self._new_assignment_available = False # set true if new assignment available that has to be communicated to the vehicle controller
         self._current_leg_id_counter = 0
-        
+        # rids that are currently boarding / alighting at this vehicle according to the last external state update
+        # (i.e. part of the ongoing stop task in MATSim). they must never be sent again in a new assignment
+        self._ext_current_pick_up = set()
+        self._ext_current_drop_off = set()
+
     def __str__(self):
         string = f"veh {self.vid} at pos {self.pos} with soc {self.soc} leg status {self.status} remaining time {self.cl_remaining_time} number remaining legs: {len(self.assigned_route)} ob : {[rq.get_rid_struct() for rq in self.pax]}"
         string += "\n"
@@ -881,6 +885,9 @@ class ExternallyControlledVehicle(ExternallyMovingSimulationVehicle):
         
         #LOG.info(f"update state veh {self}")
         #LOG.info(f"new: veh pos {veh_pos} | picked up {rids_picked_up} | dropped off {rids_dropped_off} | status {status} | finished leg ids {finished_leg_ids} | current pick up {current_pick_up} | current drop off {current_drop_off}")
+        self._ext_current_pick_up = set(current_pick_up)
+        self._ext_current_drop_off = set(current_drop_off)
+
         if self.start_next_leg_first:
             self.start_next_leg(sim_time)
             self.start_next_leg_first = False
@@ -1002,7 +1009,55 @@ class ExternallyControlledVehicle(ExternallyMovingSimulationVehicle):
                     
         return done_VRLs
                 
+    def _keep_ongoing_boarding_leg(self, list_route_legs):
+        """ If the vehicle is currently performing a boarding/alighting leg (i.e. an ongoing stop task in MATSim) and the new
+        plan does not start with exactly this leg (e.g. because a new request was added to the ongoing stop or the duration
+        changed), the ongoing leg would be replaced by a new, not started leg. This new leg would then be sent to MATSim
+        again, which re-assigns requests that are already part of the ongoing MATSim stop task
+        ("Request ... is assigned for pickup to vehicle X but is already assigned to vehicle X").
+        Here, the ongoing leg is kept as first leg and the requests it already serves are removed from the following legs.
+        Remaining requests of the replaced stop are kept in a separate (subsequent) stop at the same position.
+        :param list_route_legs: new list of VehicleRouteLegs
+        :return: adapted list of VehicleRouteLegs
+        """
+        if not self.assigned_route or self.start_next_leg_first:
+            return list_route_legs
+        current_leg = self.assigned_route[0]
+        if not current_leg.started or current_leg.status in G_DRIVING_STATUS or self.status != current_leg.status:
+            return list_route_legs
+        ongoing_pu = {rq.get_rid() for rq in current_leg.rq_dict.get(1, [])}
+        ongoing_do = {rq.get_rid() for rq in current_leg.rq_dict.get(-1, [])}
+        if len(ongoing_pu) == 0 and len(ongoing_do) == 0:
+            return list_route_legs
+        if len(list_route_legs) > 0 and list_route_legs[0] == current_leg:
+            return list_route_legs
+
+        new_legs = []
+        found_pu = set()
+        found_do = set()
+        for leg in list_route_legs:
+            pu = leg.rq_dict.get(1, [])
+            do = leg.rq_dict.get(-1, [])
+            rem_pu = [rq for rq in pu if rq.get_rid() not in ongoing_pu]
+            rem_do = [rq for rq in do if rq.get_rid() not in ongoing_do]
+            if len(rem_pu) != len(pu) or len(rem_do) != len(do):
+                found_pu.update(rq.get_rid() for rq in pu if rq.get_rid() in ongoing_pu)
+                found_do.update(rq.get_rid() for rq in do if rq.get_rid() in ongoing_do)
+                if len(rem_pu) == 0 and len(rem_do) == 0 and leg.stationary_process is None:
+                    # leg completely covered by the ongoing leg
+                    continue
+                leg.rq_dict = {1: rem_pu, -1: rem_do}
+            new_legs.append(leg)
+
+        LOG.warning(f"vid {self.vid}: new assignment replaces ongoing stop leg {current_leg} -> keep ongoing leg. "
+                    f"new first leg: {list_route_legs[0] if len(list_route_legs) > 0 else None}")
+        if found_pu != ongoing_pu or found_do != ongoing_do:
+            LOG.warning(f"vid {self.vid}: new assignment misses requests of ongoing stop: "
+                        f"pu {ongoing_pu - found_pu} do {ongoing_do - found_do}")
+        return [current_leg] + new_legs
+
     def assign_vehicle_plan(self, list_route_legs, sim_time, force_ignore_lock=False):
+        list_route_legs = self._keep_ongoing_boarding_leg(list_route_legs)
         if self.assigned_route and len(list_route_legs) > 0:
             if list_route_legs[0] != self.assigned_route[0]:
                 if list_route_legs[0].status not in G_DRIVING_STATUS and self.assigned_route[0].status in G_DRIVING_STATUS:
@@ -1031,12 +1086,22 @@ class ExternallyControlledVehicle(ExternallyMovingSimulationVehicle):
                 if i == 0 and leg.status not in G_DRIVING_STATUS and leg.started: # skip currently ongoing stop tasks
                     LOG.debug(f"skip current ongoing stop leg : {leg}")
                     continue
+                boarding_rids = [rq.get_rid() for rq in leg.rq_dict.get(1, [])]
+                alighting_rids = [rq.get_rid() for rq in leg.rq_dict.get(-1, [])]
+                # safety net: requests that are part of the ongoing external stop task must not be assigned again
+                if any(rid in self._ext_current_pick_up for rid in boarding_rids) or any(rid in self._ext_current_drop_off for rid in alighting_rids):
+                    LOG.warning(f"vid {self.vid}: leg {leg} contains requests of the ongoing external stop "
+                                f"(pu {self._ext_current_pick_up} do {self._ext_current_drop_off}) -> removed from assignment")
+                    boarding_rids = [rid for rid in boarding_rids if rid not in self._ext_current_pick_up]
+                    alighting_rids = [rid for rid in alighting_rids if rid not in self._ext_current_drop_off]
+                    if len(boarding_rids) == 0 and len(alighting_rids) == 0:
+                        continue
                 assignment_list.append({
                     "pos" : leg.destination_pos,
                     "duration" : leg.duration,
                     "earliest_start_time" : leg.earliest_start_time,
-                    "boarding_rids" : [rq.get_rid() for rq in leg.rq_dict.get(1, [])],
-                    "alighting_rids" : [rq.get_rid() for rq in leg.rq_dict.get(-1, [])],
+                    "boarding_rids" : boarding_rids,
+                    "alighting_rids" : alighting_rids,
                     "id" : leg.id
                 })
             self._new_assignment_available = False
