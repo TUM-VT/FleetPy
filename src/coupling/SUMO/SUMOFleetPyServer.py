@@ -24,6 +24,7 @@ from src.coupling.SUMO.tt_source import (
 from src.coupling.SUMO.insertion_guard import InsertionGuard, skip_blocked_edge
 from src.coupling.SUMO.enroute_schedule import EnrouteSchedule, reroute_now
 from src.coupling.SUMO.frozen_vehicles import frozen_vehicle_stats
+from src.coupling.SUMO.avas_hook import AvasHook
 from src.misc.init_modules import load_simulation_environment
 import src.misc.config as config
 from src.misc.globals import *
@@ -216,7 +217,15 @@ class SUMOFleetPyServer():
         # is the one misconfiguration that produces a complete, plausible cell
         # that routed statically from end to end, and the old guard skipped
         # exactly that case because it only ran when a directory was set.
-        self._check_tt_source_coverage()
+        # vaas AVaS recorder (avas_hook.py): None unless avas_recorder_root is set. With the loop
+        # closed the fleet routes on tables written during the run, so there is nothing to check yet.
+        self.g_avas = AvasHook.from_parameters(self.fp_sim_env.scenario_parameters,
+                                               self.fp_sim_env.scenario_parameters[G_SCENARIO_NAME],
+                                               self.fp_sim_env.scenario_parameters[G_SIM_START_TIME])
+        if self.g_avas is not None and self.g_avas.closed_loop:
+            self.g_tt_source_dir = self.g_avas.table_dir
+        else:
+            self._check_tt_source_coverage()
 
     def _check_tt_source_coverage(self):
         """Refuse to start if the travel-time source cannot cover the run.
@@ -277,7 +286,8 @@ class SUMOFleetPyServer():
                  # than extending it, so passing EdgeDataCfgPath alone would
                  # silently drop the scenario's traffic-light programs, WAUT
                  # switching and public transport. Merge them back in.
-                 "-a",merge_additional_files(self.sumo_config_path, EdgeDataCfgPath),
+                 "-a",merge_additional_files(self.sumo_config_path, EdgeDataCfgPath,
+                                             *(self.g_avas.additional_files() if self.g_avas else [])),
                 "--tripinfo-output",TripInfoPath,
                 "--vehroute-output",vehRoutePath,
                 "--vehroute-output.exit-times","--vehroute-output.incomplete","--vehroute-output.write-unfinished","--vehroute-output.route-length",
@@ -292,6 +302,8 @@ class SUMOFleetPyServer():
         sumoCmd += load_state_args(params.get(G_SUMO_LOAD_STATE), params[G_RANDOM_SEED],
                                    params.get(G_SIM_START_TIME), self.sumo_config_path,
                                    self.fp_sim_env.dir_names.get(G_DIR_MAIN))
+        if self.g_avas is not None:
+            sumoCmd += self.g_avas.sumo_args()
      
         traci.start(sumoCmd)
         if warm is not None:
@@ -378,6 +390,8 @@ class SUMOFleetPyServer():
             os.remove(os.path.join(resultsPath, "EdgeTravelTimes", "new_travel_times.csv"))
 
         ### SIMULATION
+        if self.g_avas is not None:
+            self.g_avas.start(traci, self)
         active_pois = {}
         step = 0
         last_time = -1
@@ -399,7 +413,9 @@ class SUMOFleetPyServer():
             # 2) check for new routes and finished boarding processes
             arrivedVehicles_internal = self._update_routes_and_add_vehicles(sim_time)
 
-            # 3) sumo time step
+            # 3) sumo time step (the AVaS recorder reads the state at sim_time first, as run.py)
+            if self.g_avas is not None:
+                self.g_avas.step()
             try:
                 traci.simulationStep()
             except Exception as e:
@@ -439,6 +455,8 @@ class SUMOFleetPyServer():
                     # cell keeps the probe-measured travel times as provenance
                     # even when the fleet routes on something else.
                     measured_path = os.path.join(resultsPath, "EdgeTravelTimes", f"SUMO_travel_times_{sim_time}.csv")
+                    if self.g_avas is not None and self.g_avas.closed_loop:
+                        self.g_avas.write_table(sim_time)   # tt_<sim_time>.csv from the recording so far
                     tt_file_path = tt_file_for(self.g_tt_source_dir, sim_time, measured_path)
                     if tt_file_path is None:
                         # Skipping rather than falling back to measured_path: a
@@ -469,6 +487,8 @@ class SUMOFleetPyServer():
 
             step+=1
         traci.close()
+        if self.g_avas is not None:
+            self.g_avas.finish(statistics_xml=os.path.join(resultsPath, "SumoDumps", "statistics.xml"))
         LOG.info(f"travel times: {self.g_tt_bins_loaded} bins loaded, "
                  f"{self.g_tt_bins_missing} missing "
                  f"(source: {self.g_tt_source_dir or 'probe measurements'})")
