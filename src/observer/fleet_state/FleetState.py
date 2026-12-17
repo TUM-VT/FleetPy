@@ -1,16 +1,19 @@
-"""Data records for handing an operator's fleet state to an offer module.
+"""Value records shared by fleet-state capture and independent offer calculations.
 
-These records describe a proposed handover for immediate insertion. Constructing
-them does not collect, validate, copy, or isolate FleetPy's live state. The
-caller is responsible for creating independent nested values at a consistent
-capture boundary. Restoration of FleetPy planning objects is not implemented.
-The records use FleetPy's numeric enum values, rather than enum instances, for
-vehicle, route-leg, and plan-stop status. Request IDs retain their integer,
-string, or nested tuple structure; they must not be flattened to strings.
+FleetStateObserver reads these values before new requests enter dispatch.
+The dataclass constructors only store the supplied values. A producer must
+detach nested containers and validate the snapshot at capture time. Restoring
+live FleetPy planning objects from these records is outside their scope.
+
+Vehicle, route-leg and plan-stop statuses use the numeric values of FleetPy
+enums. Request IDs retain their integer, string or nested tuple structure so
+the same keys can link a request to its vehicle, stops and candidate plan.
 """
 
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple, Union
+
+from src.observer.validation import register_record
 
 
 RequestId = Union[int, str, Tuple["RequestId", ...]]
@@ -20,12 +23,13 @@ DataValue = Union[
 ]
 
 
+@register_record
 @dataclass
 class VehicleRequestState:
     """Request information used by a vehicle or one of its route legs.
 
-    ``rid_struct`` preserves the simulation-side request ID; it is not assumed
-    to be identical to a planning request object or its complete sub-request ID.
+    ``rid_struct`` preserves the simulation-side request ID. A planning
+    subrequest may have a more specific ID for the same passenger.
     ``pu_time`` is the actual pickup time, when available.
     """
 
@@ -35,14 +39,15 @@ class VehicleRequestState:
     pu_time: Optional[float]
 
 
+@register_record
 @dataclass
 class VehicleRouteLegState:
     """Values from an assigned route leg, in the vehicle's route order.
 
     ``rq_dict`` maps 1 and -1 to boarding and alighting request records. The
-    first leg and its requests are relevant to the current boarding state;
-    the route order and destination can also affect selection heuristics.
-    A live stationary-process object is not part of this record.
+    first leg identifies any boarding in progress. Route order and destination
+    can also affect vehicle selection. The record omits the live stationary
+    process associated with a stop.
     """
 
     status: int
@@ -58,13 +63,15 @@ class VehicleRouteLegState:
     leg_id: Optional[RequestId]
 
 
+@register_record
 @dataclass
 class VehicleState:
     """Vehicle state at capture time, including onboard requests and route.
 
-    ``pax`` is the simulation vehicle's onboard state, not the observer's
-    post-boarding passenger count. ``assigned_route`` remains ordered.
-    ``distance_cost`` follows FleetPy's per-meter convention.
+    ``pax`` records the simulation vehicle's passenger list at this instant.
+    During boarding, consult the first leg of the ordered ``assigned_route``
+    before deriving occupancy after the stop. ``distance_cost`` follows
+    FleetPy's per-meter convention.
     """
 
     op_id: int
@@ -85,6 +92,7 @@ class VehicleState:
     cl_start_time: Optional[float]
 
 
+@register_record
 @dataclass
 class PlanStopState:
     """Planning stop values, keeping direct constraints and planned values separate.
@@ -92,6 +100,8 @@ class PlanStopState:
     ``boarding_dict`` maps 1 and -1 to boarding and alighting request IDs.
     Request-specific constraint dictionaries preserve their original ID keys.
     Time constraints, duration and planned times are expressed in seconds.
+    A stop's planned arrival may precede the earliest permitted pickup, so
+    keep the arrival estimate and the pickup window as separate values.
     """
 
     pos: tuple
@@ -120,13 +130,15 @@ class PlanStopState:
     planned_departure_soc: Optional[float]
 
 
+@register_record
 @dataclass
 class VehiclePlanState:
     """Values of a vehicle plan at capture time.
 
     ``pax_info`` maps each planning request ID to its recorded or planned
     pickup and, when available, drop-off times. ``utility`` and feasibility
-    values are captured values; this record does not refresh or recompute them.
+    values reflect the last plan evaluation. The same record type can describe
+    a plan already assigned in FleetState or a trial plan in OfferResult.
     """
 
     vid: int
@@ -137,13 +149,14 @@ class VehiclePlanState:
     structural_feasible: bool
 
 
+@register_record
 @dataclass
 class TravellerOfferState:
     """User-facing offer values, for planning state and calculation results.
 
-    ``additional_offer_parameters`` has the same meaning as on TravellerOffer;
-    it may include a rejection reason string. Its nested values must be copied
-    independently by the state producer.
+    ``additional_offer_parameters`` carries the same values as on TravellerOffer,
+    including a rejection reason when available. The producer must copy its
+    nested values independently.
     """
 
     traveler_id: RequestId
@@ -154,16 +167,18 @@ class TravellerOfferState:
     additional_offer_parameters: Dict[str, DataValue]
 
 
+@register_record
 @dataclass
 class PlanRequestState:
     """Effective values of a planning request at the handover boundary.
 
     The record can describe an existing request in a FleetState or a new
-    request submitted for an offer. It is not a live PlanRequest. ``rid_struct``
-    is the value returned by the source PlanRequest's ``get_rid_struct()``;
-    ``rid`` and ``sub_rid_struct`` retain its original identity fields. Preserve
-    effective constraints instead of silently recomputing them. Subclass-specific
-    values and fields required by different objectives need further design.
+    request submitted for an offer. ``rid_struct`` is the value returned by
+    the source PlanRequest's ``get_rid_struct()``. The other identity fields
+    ``rid`` and ``sub_rid_struct`` retain their original values. Copy effective
+    limits from the live request because a previous insertion may have changed
+    its pickup deadline or maximum ride duration. Subclass-specific fields and
+    additional objectives may require further data.
     """
 
     rid: RequestId
@@ -191,16 +206,17 @@ class PlanRequestState:
     offer: Optional[TravellerOfferState]
 
 
+@register_record
 @dataclass
 class FleetState:
-    """Proposed operator fleet state for one simulation time step.
+    """Operator fleet state for one simulation time step.
 
-    ``vehicles`` contains the full operator fleet in simulation order;
+    ``vehicles`` contains the full operator fleet in simulation order.
     ``vehicle_plans`` is keyed by vid and ``active_plan_requests`` by the
     original planning request ID. New requests to quote are passed separately.
-    A snapshot ID and routing state reference are optional correlation values;
-    neither establishes consistency or freshness by itself. Nested records
-    and containers remain mutable and are not copied by this constructor.
+    A snapshot ID and routing state reference let callers link related records.
+    Verifying the fleet at solver entry requires a separate value comparison
+    because the nested records and containers remain mutable.
     """
 
     op_id: int

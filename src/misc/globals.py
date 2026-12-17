@@ -34,6 +34,8 @@ G_NR_CH_OPERATORS = "nr_charging_operators"
 G_LOG_GUROBI = "log_gurobi" # optional; if True gurobi output file written -> default False
 
 # general optional input
+# The admission snapshot is always taken. This flag enables the full comparison before AM.
+G_VERIFY_FLEET_STATE_CONSISTENCY = "verify_fleet_state_consistency"
 G_ZONE_SYSTEM_NAME = "zone_system_name"
 G_INIT_STATE_SCENARIO = "initial_state_scenario"
 G_ENERGY_EMISSIONS = "co2_per_kWh"
@@ -165,6 +167,8 @@ G_OP_INIT_VEH_DIST = "op_init_veh_distribution"
 G_OP_VR_CTRL_F = "op_vr_control_func_dict"
 G_OP_MIN_WT = "op_min_wait_time"
 G_OP_MAX_WT = "op_max_wait_time"
+# For example, waiting:unlimited lifts the operator's wait limit for the request being inserted.
+G_OP_CONSTRAINT_RELAXATION = "op_constraint_relaxation"  # limits for same-batch insertion only
 G_OP_MAX_WT_2 = "op_max_wait_time_2"  # for linear decline in acceptence probability (BMW RP study)
 G_OP_OFF_TW = "op_offer_time_window"  # for fixing time window after accepting the amod offer (BMW RP study)
 G_OP_LOCK_VID = "op_lock_vid_assignment" # no re-assignment to other vehicle if false

@@ -37,6 +37,9 @@ data/zones/*
 
 # study directories except for example and example case studies
 studies/*
+!studies/decoupled_offer
+studies/decoupled_offer/results/
+studies/decoupled_offer/git_info.txt
 !studies/example_study
 !studies/fleetpy_sumo_coupling
 studies/fleetpy_sumo_coupling/results/*

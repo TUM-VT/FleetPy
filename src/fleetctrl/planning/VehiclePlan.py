@@ -583,7 +583,14 @@ class VehiclePlan:
         tmp_VehiclePlan.vid = self.vid
         tmp_VehiclePlan.utility = self.utility
         tmp_VehiclePlan.pax_info = self.pax_info.copy()
-        tmp_VehiclePlan.feasible = True
+        # AM may keep a committed route after a travel time increase, or
+        # derive a smaller bundle from it. Both routes can fail a time check
+        # while their stops still agree with the vehicle and its passengers.
+        # The copy constructor skips validation. Previously it reported
+        # success even for a failed route. Carry both results independently
+        # until the relevant checks run again on the copy.
+        tmp_VehiclePlan.feasible = self.feasible
+        tmp_VehiclePlan.structural_feasible = self.structural_feasible
         return tmp_VehiclePlan
 
     def is_feasible(self) -> bool:
@@ -839,7 +846,8 @@ class VehiclePlan:
         return {"stop_index": stop_index, "c_pos": c_pos, "c_soc": c_soc, "c_time": c_time, "c_pax": c_pax,
                 "pax_info": self.pax_info.copy(), "c_nr_pax": nr_pax, "c_nr_parcels" : nr_parcels}
 
-    def update_tt_and_check_plan(self, veh_obj : SimulationVehicle, sim_time : float, routing_engine : NetworkBase, init_plan_state : dict=None, keep_feasible : bool=False):
+    def update_tt_and_check_plan(self, veh_obj : SimulationVehicle, sim_time : float, routing_engine : NetworkBase,
+                                 init_plan_state : dict=None, keep_feasible : bool=False, *, end_state: Optional[dict]=None):
         """This method updates the planning properties of all PlanStops of the Plan according to the new vehicle
         position and checks if it is still feasible.
 
@@ -847,15 +855,23 @@ class VehiclePlan:
         :param sim_time: current simulation time
         :param routing_engine: reference to routing engine
         :param init_plan_state: {} requires "stop_index" "c_index", "c_pos", "c_soc", "c_time", "c_pax" and "pax_info"
-        :param keep_feasible: useful flag to keep assigned VehiclePlans for simulations with dynamic travel times
-        :return: is_feasible returns True if all
+        :param keep_feasible: continue evaluating a failed route and protect its prefix
+            through the last violation. The check still returns False and retains
+            the original limits, so the caller can decide how to handle the route.
+        :param end_state: optional output for continuing after the last validated stop. Empty for an infeasible or empty plan.
+        :return: True if the plan is feasible
         """
         # TODO # think about update of duration of VehicleChargeLegs
         if logging.DEBUG >= LOG.getEffectiveLevel():
             LOG.debug(f"update tt an check plan {veh_obj} pax {veh_obj.pax} | at {sim_time} | pax info {self.pax_info}")
         is_feasible = True
         if len(self.list_plan_stops) == 0:
+            if end_state is not None:
+                end_state.clear()
             self.pax_info = {}
+            # A previously failed trial may now have no stops left. The early
+            # return must refresh the result inherited by the next copy too.
+            self.feasible = is_feasible
             return is_feasible
         infeasible_index = -1  # lock all plan stops until last infeasible stop if vehplan is forced to stay feasible
         if init_plan_state is not None:
@@ -957,12 +973,29 @@ class VehiclePlan:
                     c_soc = max(c_soc, 1.0)
                 pstop.set_planned_arrival_and_departure_soc(last_c_soc, c_soc)
                     
+        # An updated travel time can invalidate a pickup that was feasible
+        # when promised. Mark every stop up to the last violation so insertion
+        # cannot add another pickup within that prefix. This leaves the route
+        # available to AM and leaves the missed deadline visible to the caller.
         if keep_feasible and not is_feasible:
             for i, p_stop in enumerate(self.list_plan_stops):
                 if i > infeasible_index:
                     break
                 # LOG.debug("LOCK because infeasible {}".format(i))
                 p_stop.set_infeasible_locked(True)
+        if end_state is not None:
+            end_state.clear()
+            if is_feasible:
+                # Match return_intermediary_plan_state without replaying the
+                # route. Later trials may overwrite the plan's passenger times.
+                end_state.update(stop_index=len(self.list_plan_stops) - 1, c_pos=c_pos, c_soc=c_soc, c_time=c_time,
+                                 c_pax=c_pax, c_nr_pax=c_nr_pax, c_nr_parcels=c_nr_parcels,
+                                 pax_info={rid: times.copy() for rid, times in self.pax_info.items()})
+        # Insertion checks several stop orders on the same working plan. Store
+        # the latest result on both success and failure so a copied winner
+        # cannot inherit the result of an earlier trial. update_plan handles
+        # structural consistency with executed vehicle legs separately.
+        self.feasible = is_feasible
         # LOG.debug(f"is feasible {is_feasible} | pax info {self.pax_info}")
         # LOG.debug("update plan and check tt {}".format(self))
         return is_feasible

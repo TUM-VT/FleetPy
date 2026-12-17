@@ -1,0 +1,169 @@
+# Decoupled offers and batch dispatch
+
+Stage 0 checks the existing FleetPy pooling example for regressions. Stages 1 and 1.1 drive
+`BatchAssignmentWithInsertionFleetControl` with pre-admitted requests and real
+Alonso–Mora (AM) assignments, routing, vehicle movement and passenger events.
+Stage 1.1 uses [FleetStateObserver](../../src/observer/fleet_state/FleetStateObserver.py)
+to capture an independent fleet snapshot. The App offer module is outside this
+fixture. Do not use the admission counts to estimate an App rejection rate.
+
+## Reproduce the checks
+
+Run from the repository root in a FleetPy environment with a working Gurobi
+license. The reference used Python 3.10.20, gurobipy 13.0.2 and a single CPU.
+Use fresh paths for each report. Both drivers refuse to overwrite existing output.
+
+```sh
+export PYTHONHASHSEED=0
+python -B studies/decoupled_offer/run_stage0.py --output-dir /tmp/decoupled_pool_reference
+python -B studies/decoupled_offer/run_stage1.py --output /tmp/decoupled_three.json
+python -B studies/decoupled_offer/run_stage1.py --example --output /tmp/decoupled_pool.json
+python -B studies/decoupled_offer/run_stage1.py --example --verify-fleet-state-consistency --output /tmp/decoupled_checked.json
+```
+
+The commands above use files included in this repository. Developers with the
+separate local test suite can also run
+`python -B -m unittest discover -s test/decoupled_offer -v` to check the
+Observer, Offer handover, dispatch and reports.
+
+The [Stage 0 reference](stage0_reference.json) was captured on an isolated export
+of `c3b8fee` before controller changes. The replay uses the current sources in a fresh
+directory and verifies inputs, passenger IDs, service statistics and byte hashes of
+six CSV outputs. Different solver versions, platforms or tied optima can change
+these results. Inspect `summary.json` before accepting a new reference.
+
+## Stage 1 inputs
+
+- [stage1.csv](scenarios/stage1.csv) overrides the example pooling constants.
+  The controller uses one operator and one AM worker, a static network, immediate
+  requests and aligned 60 s simulation and optimization steps.
+- [requests.csv](scenarios/requests.csv) supplies four simultaneous requests.
+  The fixture admits 1–3 and excludes 4. A single-seat vehicle starts at 0.
+  Each admitted trip goes from 0 to 3. The return trip exceeds the 300 s
+  waiting limit, so only one passenger can be picked up in the original window.
+- `--example` uses the 100 trips from `example_100.csv`, five default vehicles,
+  Stage 0 initial nodes and full batteries. All 100 IDs are admitted to stress
+  dispatch. The original controller and this test have different admission rules.
+- These files are inputs to the test driver. Running the new controller via the
+  legacy `BatchOfferSimulation.step` would register requests before admission.
+
+## Controller contract
+
+The driver passes a synchronous callback to `time_trigger(t, admit_new_requests)`.
+The controller finishes its normal pre-batch work, freezes the live fleet and then
+calls the callback with an isolated `FleetState`. The callback registers admitted
+requests once via the broker and returns their IDs. These IDs also define the
+one-time prediction targets. A later batch can optimize existing orders without
+new targets. Stage 1 performs no ML inference.
+
+The scenario boolean `verify_fleet_state_consistency` defaults to `False`.
+Use a CSV scenario column, a YAML constant, or either CLI override
+(`--verify-fleet-state-consistency` or `--no-verify-fleet-state-consistency`).
+Without an override the scenario setting applies. It is independent of logging and
+operator policy. Both modes check admission and protect existing assignments and
+pickup deadlines. The callback receives detached values and should treat them as
+read-only. Their nested lists and dictionaries are mutable.
+
+- Off produces one observation and reports `skipped` with two null digests.
+  No comparison copy, private AM snapshot, second fleet read, recursive comparison
+  or fleet digest is computed.
+- On saves an independent reference, checks the callback copy, then reads the
+  live fleet and AM inputs again just before solving. Only admitted requests and
+  their necessary index entries may be new. A successful comparison reports
+  `passed` with two matching SHA-256 digests. A mismatch stops the run before
+  the solve. The CLI writes the failing time, snapshot ID and error, then exits
+  with status 1. The underlying routing reference includes a local path, so
+  fleet digests are for within-batch comparisons.
+
+The only extra operator setting is `op_constraint_relaxation`. CSV accepts
+`waiting:unlimited`, `waiting:900`, `detour:80` or `waiting:900;detour:80`.
+A YAML constant can use `{waiting: unlimited}`. Numbers denote the replacement
+limit in seconds or percent. The default experiment lifts only the current
+request's operator wait limit. A finite policy that finds no plan can retry
+without that wait limit once. The result records this in `retried_without_wait`.
+Passenger-specific hard limits still apply.
+
+## Assignment feasibility
+
+AM solves once per batch. Before installing its solution, the controller
+checks the stop structure, passenger events and coverage of existing
+commitments. A missing commitment stops the run before any vehicle is updated.
+For a retained route marked infeasible, the controller also checks the
+evaluated stop loads and arrival charge to distinguish these failures from delays.
+`am_assignments` records this solution before insertion. Only newly admitted
+requests left unassigned by AM enter the insertion queue.
+
+AM and insertion use FleetPy's `PlanStop` time windows. Earliest pickups are
+rounded down and latest stop times are rounded up to whole seconds. A change
+in travel times can also leave a committed route late even under these
+rounded bounds. AM can retain the route when it still matches the vehicle
+and passengers. The controller does not reprice the candidate set, rerun
+AM or extend a deadline to conceal a delay.
+
+`PlanStop.copy()` follows upstream FleetPy. It preserves execution and
+end locks and resets the temporary `infeasible_locked` flag. The insertion
+helper caches utility on its input, so the controller gives it a private
+copy. Only that search input inherits the live temporary locks. This
+preserves the pickup positions allowed by a direct `simple_insert` call
+without carrying stale locks into future AM candidates. `VehiclePlan.copy()`
+still preserves the plan's feasibility and structural status.
+
+## Inspect a run
+
+Check `summary` for passed, skipped and failed counts. Each completed step
+produces two records linked by `snapshot_id`.
+
+- `batches` contains [BatchResult](../../src/observer/batch/BatchResult.py)
+  fields (`admitted`, `am_assignments`, `insertions`, `assignments`) and the
+  driver's time and plan details. FleetControl publishes the decision as `last_batch`.
+- `fleet_checks` contains [FleetStateCheck](../../src/observer/fleet_state/validation.py)
+  records with `status`, `fleet_digest` and `am_input_digest`. FleetControl publishes
+  the matching record as `last_fleet_check`. A failed check is reported in
+  `error` and aborts the solve. No decision is published for that step.
+
+The [OfferResult](../../src/observer/offer/OfferResult.py) and
+[offer validators](../../src/observer/offer/validation.py) are independent of
+these dispatch records.
+
+The [fleet observer](../../src/observer/fleet_state/FleetStateObserver.py)
+reads the public snapshot and, when requested, the private AM inputs.
+[Fleet validation](../../src/observer/fleet_state/validation.py) owns the
+comparison reference, consistency checks, error and result type. Each public
+record registers its exact dataclass with
+[`@register_record`](../../src/observer/validation.py). Common validation
+therefore has no imports from the individual observation modules. Private
+comparison data cannot be passed through the public value-tree validator.
+
+Every insertion records the pickup order and the unrounded scheduled pickup
+as the new absolute deadline. The driver checks every subsequent batch while
+the request is active. The request must still be assigned by AM and its
+deadline must stay unchanged, even if it moves to another vehicle.
+`service` contains actual pickup and drop-off times in seconds.
+`late_pickups` and `long_rides` count deviations from the unrounded limits
+with a 1e-6 s tolerance for floating-point noise. These are service metrics.
+Lost assignments, changed commitments and incomplete service still fail the run.
+
+## Paired performance check
+
+Run on an otherwise idle machine. Use a fresh output directory for each case.
+
+```sh
+export PYTHONHASHSEED=0 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+python -B studies/decoupled_offer/benchmark_stage1.py --pairs 6 --output-dir /tmp/three_pairs
+python -B studies/decoupled_offer/benchmark_stage1.py --example --pairs 6 --output-dir /tmp/pool_pairs
+```
+
+An optional `--reference PATH` compares every run with a prior Stage 1 report
+from the same scenario. The comparison covers all batch decisions, insertion
+order, effective plans, deadlines and actual service, excluding only the
+verification fields. `off.json` and `on.json` contain the warm-up traces.
+`benchmark.json` records the dispatch digest, raw samples, medians and ranges.
+
+Each mode warms up once, then runs first in alternating pairs. Elapsed time
+covers initialization, simulation and in-memory reporting. It excludes imports,
+JSON output and the cross-run comparison. Observer time sums public observation,
+reference preparation and pre-solve verification without double-counting the
+second extraction. Memory runs use a fresh process for each mode on macOS or
+Linux. Each reports process peak RSS on an untraced run and the largest Python
+allocation peak within a single call to each phase on a separate rerun.
+These peaks are measured independently and cannot be added.

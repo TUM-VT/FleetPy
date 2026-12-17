@@ -1,0 +1,2 @@
+scenario_name,op_module,op_rp_batch_optimizer,op_fleet_composition,op_constraint_relaxation,rq_file
+stage1,BatchAssignmentWithInsertionFleetControl,AlonsoMora,single_user_vehtype:1,waiting:unlimited,requests.csv

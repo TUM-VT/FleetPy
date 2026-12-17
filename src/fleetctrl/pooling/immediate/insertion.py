@@ -8,15 +8,16 @@ from src.fleetctrl.pooling.immediate.searchVehicles import veh_search_for_immedi
 from src.fleetctrl.pooling.immediate.SelectRV import filter_directionality, filter_least_number_tasks
 from src.misc.globals import *
 import numpy as np
-from typing import Callable, List, Dict, Any, Tuple
+from typing import Callable, List, Dict, Any, Tuple, Iterator, Optional
 
 import logging
+import math
 LOG = logging.getLogger(__name__)
 
                     
 def simple_insert(routing_engine : NetworkBase, sim_time : int, veh_obj : SimulationVehicle, orig_veh_plan : VehiclePlan, 
                   new_prq_obj : PlanRequest, std_bt : int, add_bt : int,
-                  skip_first_position_insertion : bool=False) -> List[VehiclePlan]:
+                  skip_first_position_insertion : bool=False) -> Iterator[VehiclePlan]:
     """This method inserts the stops for the new request at all possible positions of orig_veh_plan and returns a
     generator that only yields the feasible solutions and None in the other case.
 
@@ -30,8 +31,19 @@ def simple_insert(routing_engine : NetworkBase, sim_time : int, veh_obj : Simula
     :param skip_first_position_insertion: if true, an insertion at the first position of the list_plan_stops is not tried
     :return: generator with feasible new routes
     """
-    # LOG.debug("simple_insert: sim_time {} veh {}".format(sim_time, veh_obj))
-    # LOG.debug(f"simple insert: {orig_veh_plan}")
+    # Public callers can retain every candidate, even after the search resumes.
+    for candidate in _iter_insertion_plans(routing_engine, sim_time, veh_obj, orig_veh_plan, new_prq_obj,
+                                           std_bt, add_bt, skip_first_position_insertion, private_plan=False):
+        yield candidate.copy()
+
+
+def _iter_insertion_plans(routing_engine, sim_time, veh_obj, orig_veh_plan, new_prq_obj,
+                          std_bt, add_bt, skip_first_position_insertion, *, private_plan) -> Iterator[VehiclePlan]:
+    """Yield the working plan only until the next iteration. Copy before retaining it.
+
+    With private_plan=True the caller has already isolated the working plan.
+    Both paths enumerate the same pickup and drop-off positions in the same order.
+    """
 
     # do not consider inactive vehicles
     if veh_obj.status == VRL_STATES.OUT_OF_SERVICE:
@@ -49,7 +61,7 @@ def simple_insert(routing_engine : NetworkBase, sim_time : int, veh_obj : Simula
     if skip_first_position_insertion:
         skip_next = 0
     
-    org_plan_copy = orig_veh_plan.copy()
+    org_plan_copy = orig_veh_plan if private_plan else orig_veh_plan.copy()
     
     for i in range(number_stops):
         if not o_prq_feasible:
@@ -110,6 +122,9 @@ def simple_insert(routing_engine : NetworkBase, sim_time : int, veh_obj : Simula
                         org_plan_copy.list_plan_stops[i:i+1] = []
                         continue
             org_plan_copy.list_plan_stops[i:i+1] = []
+    # Only the sole feasible pickup at the end can reuse the final state.
+    # Earlier alternatives would overwrite the working plan before it is used.
+    pickup_state = None
     # add stop after last stop (waiting at this stop is also possible!)
     if o_prq_feasible and skip_next != number_stops and (number_stops == 0 or not orig_veh_plan.list_plan_stops[-1].is_locked_end()):
         i = number_stops
@@ -119,8 +134,12 @@ def simple_insert(routing_engine : NetworkBase, sim_time : int, veh_obj : Simula
                                             duration=std_bt)
         org_plan_copy.list_plan_stops[i:i] = [new_plan_stop]
         #LOG.debug(f"test at end: {next_o_plan}")
-        is_feasible = org_plan_copy.update_tt_and_check_plan(veh_obj, sim_time, routing_engine)
-        #LOG.debug(f"first check 3 {org_plan_copy}")
+        if private_plan and not poss_o_insertions:
+            pickup_state = {}
+            is_feasible = org_plan_copy.update_tt_and_check_plan(veh_obj, sim_time, routing_engine,
+                                                                 end_state=pickup_state)
+        else:
+            is_feasible = org_plan_copy.update_tt_and_check_plan(veh_obj, sim_time, routing_engine)
         if is_feasible:
             poss_o_insertions[ (i, False) ] = new_plan_stop
         org_plan_copy.list_plan_stops[i:i+1] = []
@@ -137,7 +156,9 @@ def simple_insert(routing_engine : NetworkBase, sim_time : int, veh_obj : Simula
         else:
             org_plan_copy.list_plan_stops[o_index:o_index] = [o_stop]
         number_stops = len(org_plan_copy.list_plan_stops)
-        init_plan_state = org_plan_copy.return_intermediary_plan_state(veh_obj, sim_time, routing_engine, o_index)
+        init_plan_state = pickup_state
+        if init_plan_state is None:
+            init_plan_state = org_plan_copy.return_intermediary_plan_state(veh_obj, sim_time, routing_engine, o_index)
         for j in range(o_index + 1, number_stops):
             if not d_feasible:
                 break
@@ -168,9 +189,8 @@ def simple_insert(routing_engine : NetworkBase, sim_time : int, veh_obj : Simula
                 #LOG.debug(f"second check 1 {org_plan_copy}")
                 if is_feasible:
                     skip_next = j + 1
-                    new_plan = org_plan_copy.copy()
+                    yield org_plan_copy
                     org_plan_copy.list_plan_stops[j] = old_pstop
-                    yield new_plan
                 else:
                     # if infeasible: check if d_feasible can be changed to False
                     planned_pu_do = org_plan_copy.get_pax_info(new_rid_struct)
@@ -189,9 +209,8 @@ def simple_insert(routing_engine : NetworkBase, sim_time : int, veh_obj : Simula
                 is_feasible = org_plan_copy.update_tt_and_check_plan(veh_obj, sim_time, routing_engine, init_plan_state)
                 #LOG.debug(f"second check 2 {org_plan_copy}")
                 if is_feasible:
-                    new_plan = org_plan_copy.copy()
+                    yield org_plan_copy
                     org_plan_copy.list_plan_stops[j:j+1] = []
-                    yield new_plan
                 else:
                     # if infeasible: check if d_feasible can be changed to False
                     planned_pu_do = org_plan_copy.get_pax_info(new_rid_struct)
@@ -209,9 +228,8 @@ def simple_insert(routing_engine : NetworkBase, sim_time : int, veh_obj : Simula
             is_feasible = org_plan_copy.update_tt_and_check_plan(veh_obj, sim_time, routing_engine, init_plan_state)
             #LOG.debug(f"second check 3 {org_plan_copy}")
             if is_feasible:
-                new_plan = org_plan_copy.copy()
+                yield org_plan_copy
                 org_plan_copy.list_plan_stops[j:j+1] = []
-                yield new_plan
             else:
                 # if infeasible: check if d_feasible can be changed to False
                 planned_pu_do = org_plan_copy.get_pax_info(new_rid_struct)
@@ -223,6 +241,38 @@ def simple_insert(routing_engine : NetworkBase, sim_time : int, veh_obj : Simula
             org_plan_copy.list_plan_stops[o_index] = old_o_stop
         else:
             org_plan_copy.list_plan_stops[o_index:o_index+1] = []
+
+
+def find_best_insertion(vehicles: List[SimulationVehicle], plans: Dict[int, VehiclePlan], prq: PlanRequest,
+                        score: Callable, routing_engine: NetworkBase, rq_dict: Dict[Any, PlanRequest],
+                        sim_time: int, const_bt: int, add_bt: int) -> Optional[Tuple[int, VehiclePlan, float]]:
+    """Find one fleet-wide winner for a read-only objective on standard plans.
+
+    As in forced assignment, a finite cost increase is acceptable. Callers
+    needing per-vehicle results should use insert_prq_in_selected_veh_list.
+    """
+    best = None
+    for vehicle in vehicles:
+        # Isolate all trial writes, including the utility cache, from the live plan.
+        work = plans[vehicle.vid].copy()
+        baseline = work.get_utility()
+        if baseline is None:
+            baseline = score(sim_time, vehicle, work, rq_dict, routing_engine)
+            work.set_utility(baseline)
+        for candidate in _iter_insertion_plans(routing_engine, sim_time, vehicle, work, prq, const_bt, add_bt,
+                                               skip_first_position_insertion=False, private_plan=True):
+            # Score before the generator undoes the insertion. Keep the first
+            # enumeration on a same-vehicle tie, and prefer lower vehicle IDs.
+            delta = score(sim_time, vehicle, candidate, rq_dict, routing_engine) - baseline
+            if math.isfinite(delta) and (best is None or (delta, vehicle.vid) < (best[2], best[0])):
+                best = (vehicle.vid, candidate.copy(), delta)
+
+    if best is not None:
+        # PlanStop.copy copies the dictionary but shares its rider lists.
+        # Detach those lists once, only for the plan that leaves this search.
+        for stop in best[1].list_plan_stops:
+            stop.boarding_dict = {direction: list(rids) for direction, rids in stop.boarding_dict.items()}
+    return best
 
 
 def simple_remove(veh_obj : SimulationVehicle, veh_plan : VehiclePlan, remove_rid, sim_time : int, 

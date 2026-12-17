@@ -1,15 +1,16 @@
+"""Define how an offer strategy receives snapshots and publishes per-request estimates."""
+
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from copy import deepcopy
 from typing import List, Optional, Sequence
 
-from src.offer.contracts.FleetState import FleetState, PlanRequestState, RequestId
-from src.offer.contracts.OfferResult import OfferResult, RequestStatus
-from src.offer.contracts.validation import (
-    is_request_id, validate_data, validate_fleet_state_data, validate_offer_result,
-    validate_operator_id, validate_request_data, validate_request_ids, validate_request_status,
-)
+from src.observer.fleet_state.FleetState import FleetState, PlanRequestState, RequestId
+from src.observer.fleet_state.validation import validate_fleet_state_data
+from src.observer.offer.OfferResult import OfferResult, RequestStatus
+from src.observer.offer.validation import validate_offer_result, validate_request_data, validate_request_status
+from src.observer.validation import is_request_id, validate_operator_id, validate_request_ids
 
 
 INPUT_PARAMETERS_OfferBase = {
@@ -25,11 +26,11 @@ INPUT_PARAMETERS_OfferBase = {
 class OfferBase(ABC):
     """Base interface for receiving requests and providing offer results.
 
-    Implementations choose when to calculate and publish offers, how to select
-    a fleet state, and whether their local working state changes between requests.
-    The public methods validate and copy handover data; implementations must
-    keep their internal working state isolated. The module neither communicates
-    with users nor assigns plans to live vehicles.
+    Public methods validate and copy data passed to and from the strategy.
+    Implementations choose when to calculate and publish offers. Each request
+    requires an independent trial on its input snapshot. A candidate plan
+    explains one estimate and must leave the next trial's inputs unchanged.
+    The caller handles user communication and FleetControl assigns live plans.
     """
 
     def __init__(self, op_id: int):
@@ -49,6 +50,8 @@ class OfferBase(ABC):
 
         :param fleet_state: Fleet state and its capture-time information.
         """
+        # Reject nested live objects before a deep copy can follow their links
+        # back into the simulation.
         validate_fleet_state_data(fleet_state, self.op_id)
         self._receive_fleet_state(deepcopy(fleet_state))
 
@@ -56,8 +59,8 @@ class OfferBase(ABC):
         """Receive one or more planning requests in the supplied order.
 
         A single request can be submitted in a sequence of length one. The
-        implementation may calculate synchronously or queue requests for later;
-        receipt alone does not guarantee that a result is ready or published.
+        implementation may calculate synchronously or queue requests for later.
+        Receipt alone does not guarantee that a result is ready or published.
 
         :param prqs: Operator-specific planning request value records.
         :param sim_time: Simulation time when the requests are submitted.
@@ -71,8 +74,7 @@ class OfferBase(ABC):
         """Notify the module of a simulation-time event.
 
         An implementation may use this event to initiate or publish work. The
-        default does nothing; a time event does not imply that asynchronous work
-        has completed.
+        default does nothing. Query the request status to check for completion.
 
         :param sim_time: Current simulation time.
         """
@@ -84,13 +86,13 @@ class OfferBase(ABC):
         """Return published results without consuming or clearing them.
 
         Repeated queries can read the same current results. When identifiers are
-        supplied, only published results for those requests are returned; None
-        requests all currently published results. An absent result is not a
-        rejection. Each result must identify the fleet-state source actually
-        used for its calculation when a fleet state was used. Implementations
+        supplied, only published results for those requests are returned. Pass
+        None to retrieve all published results. A missing result may still be
+        pending. Only a published rejection establishes that service was declined.
+        Each result must identify any fleet state used in its calculation. Implementations
         must return data records isolated from their mutable internal state.
         A single string or tuple request ID must be wrapped in a sequence, for
-        example ``[rid_struct]``, rather than passed as the sequence itself.
+        example ``[rid_struct]``, to keep the identifier intact.
 
         :param rid_structs: Optional planning request identifiers to query.
         :return: Published offer or rejection results, possibly an empty list.
@@ -98,13 +100,14 @@ class OfferBase(ABC):
         if rid_structs is not None:
             rid_structs = validate_request_ids(rid_structs)
         results = list(self._collect_offers(deepcopy(rid_structs)))
-        validate_data(results)
         for result in results:
             if type(result) is not OfferResult:
                 raise TypeError("Published results must be OfferResult records")
             validate_offer_result(result, result.rid_struct, self.op_id)
             if rid_structs is not None and result.rid_struct not in rid_structs:
                 raise ValueError("Published result was not requested")
+        # A caller may annotate a candidate plan without changing the result
+        # returned by a later query.
         return deepcopy(results)
 
     def get_request_status(self, rid_struct: RequestId) -> RequestStatus:

@@ -1,0 +1,51 @@
+{
+  "commit": "c3b8feedb87a10b7ea12ce53e3d106c8963fd1d0",
+  "environment": {
+    "python": "3.10.20",
+    "platform": "macOS-27.3-arm64-arm-64bit",
+    "packages": {
+      "gurobipy": "13.0.2",
+      "numpy": "2.2.6",
+      "pandas": "2.2.3",
+      "scipy": "1.15.2"
+    },
+    "pythonhashseed": 0,
+    "n_parallel_sim": 1
+  },
+  "input_sha256": {
+    "studies/example_study/scenarios/constant_config_pool.csv": "54abb828fb57d63fdf504859766efedefe57b0ffb835d7533991f5476bced2f6",
+    "studies/example_study/scenarios/example_pool.csv": "7ff1787f045d1d25e7cd7e90924cbe75e2debdc734c8d65bb0a9903161ee2f99",
+    "data/demand/example_demand/matched/example_network/example_100.csv": "cfa54849f045435e026a6029849d61b2b5b624548a47ae0ac989e5ea2727e6d9",
+    "data/networks/example_network/base/nodes.csv": "39ed432c7f437247b5f4d943834dadddd26e2314f2489328f81333093ab6d899",
+    "data/networks/example_network/base/edges.csv": "057637a1f5f0affc0f4eaa0e4a60acaf0bb9ecdcfdf3c4f8bfb6b8fac08e5485",
+    "data/networks/example_network/base/crs.info": "d825be248700a5089d9ba436e543b64d268c9442061ad34e29a5ea0fa2065ff5",
+    "data/vehicles/default_vehtype.csv": "147e94b4fe3c88e1591630189a9b8b81c17361059704e9f0d8c51fca7f608032"
+  },
+  "results": {
+    "random_seed": 0,
+    "n_cpu_per_sim": 1,
+    "requests": 100,
+    "served": 93,
+    "rejected": 7,
+    "rejected_ids": [
+      65,
+      68,
+      79,
+      81,
+      82,
+      83,
+      97
+    ],
+    "mean_wait_s": 137.2436799828165,
+    "mean_ride_s": 204.7186697626825,
+    "vehicle_km": 219.7562780369349,
+    "output_sha256": {
+      "1_user-stats.csv": "cc60c0275f1d1a05dcaef054acff03b7f241a50082a45327e704be44c2daa3d1",
+      "2-0_op-stats.csv": "e3ba4493b6721627f0b54f516ec795837700e6be3ebc94a33b384f6943c0a20f",
+      "2_vehicle_types.csv": "5fccf3738ec310d12f78fc1bb5f57c9ea6c24ddd21b5d4a008bedbc182be5ca5",
+      "final_state.csv": "f5be6a219460fa4612f944cb5fd84d736cfaf80b62ccf1d0e575e4db81d0ebac",
+      "standard_eval.csv": "ba8ab38adf8f3639d02574a22b27ed12896c7761d38d9ce1c98480caa906897e",
+      "standard_mod-0.0_veh_eval.csv": "96392a3584839d97db11e20dbeefa9c300abc57135c6eae4a0b8e4c2abe17d4f"
+    }
+  }
+}
