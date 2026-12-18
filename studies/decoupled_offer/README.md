@@ -7,6 +7,45 @@ Stage 1.1 uses [FleetStateObserver](../../src/observer/fleet_state/FleetStateObs
 to capture an independent fleet snapshot. The App offer module is outside this
 fixture. Do not use the admission counts to estimate an App rejection rate.
 
+Stage 2 runs [DecoupledOfferSimulation](../../src/DecoupledOfferSimulation.py)
+through the standard FleetPy entry point. [InsertionOffer](../../src/offer/InsertionOffer.py)
+quotes each request independently. [DecoupledOfferBroker](../../src/broker/DecoupledOfferBroker.py)
+registers only passengers who accept their initial offer.
+
+## Run the Stage 2 example
+
+Run from the repository root in the FleetPy environment with a working Gurobi
+license. **FleetPy clears the scenario output directory when starting a run.**
+Use a different `scenario_name` in a copy of the scenario file to retain a previous run.
+
+```sh
+export PYTHONHASHSEED=0
+python -B run_scenarios.py \
+  studies/decoupled_offer/scenarios/constant_config_stage2.csv \
+  studies/decoupled_offer/scenarios/stage2.csv 1 1 1 warning
+```
+
+The [constant configuration](scenarios/constant_config_stage2.csv) selects
+`DecoupledOfferSimulation` and `BatchAssignmentWithInsertionFleetControl`.
+Only this environment defaults to `broker_type=DecoupledOfferBroker` and
+`op_offer_module=InsertionOffer`. Both values are saved in `00_config.json`.
+The [scenario](scenarios/stage2.csv) enables fleet verification for five vehicles
+and 100 arrivals on the static example network. The original Stage 0 and
+Stage 1 drivers retain their admission policies.
+
+Results go to `studies/decoupled_offer/results/stage2_example_100/`. With seed
+0 and the reference environment, 95 passengers accept and complete their trips,
+including two assigned by insertion. Five requests receive no feasible offer.
+Check the initial estimate in `offers`, the decision in `chosen_operator_id`
+and the realized times in `pickup_time` and `dropoff_time` in `1_user-stats.csv`.
+Each served ID also appears once in each of `rq_boarding` and `rq_alighting`
+in `2-0_op-stats.csv`.
+
+The simulation runs 120 decision steps from 0 through 7140 s. After the
+7200 s cutoff FleetPy finishes the remaining vehicle tasks without further
+offers or optimization. The simulation raises if passengers remain after
+the standard final vehicle updates.
+
 ## Reproduce the checks
 
 Run from the repository root in a FleetPy environment with a working Gurobi
@@ -24,7 +63,11 @@ python -B studies/decoupled_offer/run_stage1.py --example --verify-fleet-state-c
 The commands above use files included in this repository. Developers with the
 separate local test suite can also run
 `python -B -m unittest discover -s test/decoupled_offer -v` to check the
-Observer, Offer handover, dispatch and reports.
+Observer, Offer handover, dispatch and reports. The initial-offer tests cover
+all 24 orderings of the four requests, compare each of 100 estimates against
+native search on deep-copied plans and check the live fleet after each query.
+The booking tests track each offer, passenger decision, registration and
+pickup through completion, including a passenger who declines a valid quote.
 
 The [Stage 0 reference](stage0_reference.json) was captured on an isolated export
 of `c3b8fee` before controller changes. The replay uses the current sources in a fresh
@@ -82,6 +125,45 @@ limit in seconds or percent. The default experiment lifts only the current
 request's operator wait limit. A finite policy that finds no plan can retry
 without that wait limit once. The result records this in `retried_without_wait`.
 Passenger-specific hard limits still apply.
+
+## Stage 2 initial offers
+
+The simulation loads one offer strategy using the operator's attributes and
+routing engine. After updating vehicles and routing, each step passes the
+current arrivals from Demand to the broker inside the controller's synchronous
+admission callback. Empty steps still optimize existing commitments.
+
+Each preview uses the original time windows and the same live fleet. The
+search evaluates private working plans and exports only the winning plan as a
+detached value. Its utility is cleared because native search may cache the
+baseline score. The incremental cost is in `additional_information["delta_cfv"]`.
+The preview supports the standard `distance_and_user_times_with_walk` objective
+and the offer uses static fares. Both a quote and a service rejection are
+`ready`. Only a rejection has a waiting time of `None`. A technical error
+raises and marks the batch `failed` without publishing partial results.
+
+## Stage 2 passenger decisions and booking
+
+The broker verifies that the complete set of initial offers matches the
+current arrivals and snapshot, then closes preview before delivery.
+`sim.broker.offer_module.collect_offers()` returns detached copies until the next batch.
+The broker records the corresponding `last_snapshot_id` and `last_decisions`.
+
+| Initial offer | Passenger choice | Recorded choice | Action |
+|---|---|---|---|
+| No feasible service | Skipped | `None` | Record the rejection reason and remove the request |
+| Valid | Decline | `-1` | Keep the quoted offer in the user record and charge no fare |
+| Valid | Accept | `0` | Move to waiting and register for service |
+
+An undecided passenger on a valid offer stops the batch before registration.
+All decisions precede registration. A booking sets the planning request to
+`G_PRQS_ACC_OFFER` and leaves it in AM's unassigned set. Only installation
+of a real vehicle plan marks it assigned. Subsequent optimization, insertion
+and passenger events cannot request another choice. The service operator
+and vehicle are recorded at boarding.
+
+For acceptance counts, use the actual decisions. FleetPy's standard
+created-offer count includes a rejection with a nonempty reason.
 
 ## Assignment feasibility
 

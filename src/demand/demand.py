@@ -269,6 +269,35 @@ class Demand:
         """
         return list(self.undecided_rq.items())
 
+    def _undecided_request(self, rid):
+        """Check the request before making a one-time booking decision."""
+        rq = self.undecided_rq.get(rid)
+        if rq is None or self.rq_db.get(rid) is not rq or rid in self.waiting_rq:
+            raise RuntimeError(f"Request {rid} is not awaiting a booking decision")
+        return rq
+
+    def finish_unbooked(self, rid, sim_time, choice):
+        """Record a declined offer (-1) or lack of service (None) exactly once."""
+        rq = self._undecided_request(rid)
+        if choice is not None and choice != -1:
+            raise ValueError(f"Unexpected unbooked choice for {rid}: {choice}")
+        # Preserve the offer the passenger actually saw, including its quoted
+        # fare. No fare is charged and no service operator is recorded.
+        rq.chosen_operator_id = choice
+        rq.leave_system_time = sim_time
+        rq.fare = None
+        self.record_user(rid)
+        del self.undecided_rq[rid]
+        del self.rq_db[rid]
+
+    def mark_waiting(self, rid, op_id, sim_time):
+        """Keep a booked traveller available for the normal vehicle events."""
+        rq = self._undecided_request(rid)
+        rq.chosen_operator_id = op_id
+        # RequestBase exports this field as decision_time for the user record.
+        rq.leave_system_time = sim_time
+        self.waiting_rq[rid] = self.undecided_rq.pop(rid)
+
     def record_boarding(self, rid, vid, op_id, simulation_time, pu_pos=None, t_access=None):
         """This method should be called whenever a customer boards a vehicle.
 

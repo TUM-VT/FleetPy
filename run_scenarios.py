@@ -1,7 +1,7 @@
 # -------------------------------------------------------------------------------------------------------------------- #
 # external imports
 # ----------------
-import sys
+import argparse
 import traceback
 import pandas as pd
 import multiprocessing as mp
@@ -141,9 +141,11 @@ if __name__ == "__main__":
     """
     mp.freeze_support()
 
-    if len(sys.argv) > 2:
-        run_scenarios(*sys.argv)
-    else:
-        print("ERROR! Not enough input arguments! Please provide at least the constant and scenario config file as input argument!")
-        print("Usage: python run_scenarios.py <constant_config_file> <scenario_file> [n_parallel_sim] [n_cpu_per_sim] [evaluate] [log_level]")
-        print("Given: {}".format(sys.argv))
+    parser = argparse.ArgumentParser(description="Run FleetPy scenarios from a study configuration.")
+    parser.add_argument("constant_config_file")
+    parser.add_argument("scenario_file")
+    parser.add_argument("n_parallel_sim", nargs="?", type=int, default=1)
+    parser.add_argument("n_cpu_per_sim", nargs="?", type=int, default=1)
+    parser.add_argument("evaluate", nargs="?", type=int, default=1)
+    parser.add_argument("log_level", nargs="?", default="info")
+    run_scenarios(**vars(parser.parse_args()))

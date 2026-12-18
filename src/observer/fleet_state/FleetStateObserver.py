@@ -67,7 +67,7 @@ def _vehicle(veh):
     return _record(VehicleState, veh, pax=_passengers(veh.pax), assigned_route=_legs(veh.assigned_route))
 
 
-def _plan(plan):
+def extract_vehicle_plan(plan) -> VehiclePlanState:
     """Read cached times and battery levels directly from each stop.
 
     Recomputing a plan here could change the very values being compared at
@@ -95,6 +95,11 @@ def _routing_reference(controller):
             f"factor={factor} tt_path={tt_path} new_travel_times_loaded={controller.new_travel_times_loaded}")
 
 
+def batch_snapshot_id(op_id, sim_time):
+    """Identify a pre-admission snapshot by operator and simulation step."""
+    return f"batch:{op_id}:{sim_time}"
+
+
 class FleetStateObserver(ObserverBase):
     """Expose the public snapshot and keep AM-specific checks separate."""
 
@@ -105,13 +110,13 @@ class FleetStateObserver(ObserverBase):
         has registered the new requests separately, so omit only those IDs
         to compare the same existing commitments at both times.
         """
-        snapshot_id = f"batch:{controller.op_id}:{sim_time}"
+        snapshot_id = batch_snapshot_id(controller.op_id, sim_time)
         validate_fleet_time(controller, sim_time, snapshot_id)
         return FleetState(
             op_id=controller.op_id, sim_time=sim_time, snapshot_id=snapshot_id,
             routing_state_reference=_routing_reference(controller),
             vehicles=[_vehicle(veh) for veh in controller.sim_vehicles],
-            vehicle_plans={vid: _plan(plan) for vid, plan in controller.veh_plans.items()},
+            vehicle_plans={vid: extract_vehicle_plan(plan) for vid, plan in controller.veh_plans.items()},
             active_plan_requests={rid: _request(prq) for rid, prq in controller.rq_dict.items()
                                   if rid not in admitted_ids},
         )
@@ -131,7 +136,7 @@ class FleetStateObserver(ObserverBase):
             # A prior insertion can require AM to rebuild a vehicle's candidates
             # even when its current assignment key appears unchanged.
             "external_assignments": {
-                vid: (key, _plan(plan) if plan is not None else None)
+                vid: (key, extract_vehicle_plan(plan) if plan is not None else None)
                 for vid, (key, plan) in am.external_assignments.items()
             },
             "rebuild_rtv": am.rebuild_rtv,

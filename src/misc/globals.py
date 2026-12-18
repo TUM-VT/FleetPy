@@ -160,6 +160,7 @@ G_IM_LM_WAIT_TIME = "im_lastmile_wait_time"  # customizable wait time for last m
 
 # operator general attributes
 G_OP_MODULE = "op_module"
+G_OP_OFFER_MODULE = "op_offer_module"
 G_OP_FLEET = "op_fleet_composition"
 G_OP_ACT_FLEET_SIZE = "op_act_fs_file"
 G_OP_INIT_VEH_DIST = "op_init_veh_distribution"

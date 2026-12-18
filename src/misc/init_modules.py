@@ -8,6 +8,7 @@ if tp.TYPE_CHECKING:
     from src.routing.road.NetworkBase import NetworkBase
     from src.fleetctrl.FleetControlBase import FleetControlBase
     from src.broker.BrokerBase import BrokerBase
+    from src.offer.OfferBase import OfferBase
     from src.ptctrl.PTControlBase import PTControlBase
     from src.demand.TravelerModels import RequestBase
     from src.fleetctrl.repositioning.RepositioningBase import RepositioningBase
@@ -44,6 +45,7 @@ def get_src_simulation_environments():
     # FleetPy simulation environments
     sim_env_dict = {}  # str -> (module path, class name)
     sim_env_dict["BatchOfferSimulation"] = ("src.BatchOfferSimulation", "BatchOfferSimulation")
+    sim_env_dict["DecoupledOfferSimulation"] = ("src.DecoupledOfferSimulation", "DecoupledOfferSimulation")
     sim_env_dict["RLBatchOfferSimulation"] = ("src.RLBatchOfferSimulation", "RLBatchOfferSimulation")
     sim_env_dict["ImmediateDecisionsSimulation"] = ("src.ImmediateDecisionsSimulation", "ImmediateDecisionsSimulation")
     sim_env_dict["BrokerDecision"] = ("src.BrokerSimulation", "BrokerDecisionSimulation")
@@ -125,6 +127,7 @@ def get_src_broker_modules():
     # FleetPy broker options
     broker_dict = {}  # str -> (module path, class name)
     broker_dict["BrokerBasic"] = ("src.broker.BrokerBasic", "BrokerBasic")
+    broker_dict["DecoupledOfferBroker"] = ("src.broker.DecoupledOfferBroker", "DecoupledOfferBroker")
     broker_dict["PTBroker"] = ("src.broker.PTBroker", "PTBroker")
     broker_dict["PTBrokerEI"] = ("src.broker.PTBrokerEI", "PTBrokerEI")
     broker_dict["PTBrokerPAYG"] = ("src.broker.PTBrokerPAYG", "PTBrokerPAYG")
@@ -133,6 +136,10 @@ def get_src_broker_modules():
         dev_broker_dict = dev_content.add_broker_modules()
         broker_dict.update(dev_broker_dict)
     return broker_dict
+
+def get_src_offer_modules():
+    """Offer strategies available to pre-admission brokers."""
+    return {"InsertionOffer": ("src.offer.InsertionOffer", "InsertionOffer")}
 
 def get_src_pt_control_modules():
     # FleetPy pt control options
@@ -306,6 +313,11 @@ def load_broker_module(broker_type) -> BrokerBase:
     broker_dict = get_src_broker_modules()
     # get broker class
     return load_module(broker_dict, broker_type, "Broker module")
+
+
+def load_offer_module(offer_type) -> type[OfferBase]:
+    """Load an operator's initial offer strategy."""
+    return load_module(get_src_offer_modules(), offer_type, "Offer module")
 
 def load_pt_control_module(pt_control_type) -> PTControlBase:
     """This function initiates the required pt control module and returns the PTControl class, which can be used

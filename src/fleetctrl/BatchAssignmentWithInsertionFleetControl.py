@@ -10,6 +10,7 @@ from collections import Counter, deque
 from copy import copy
 import logging
 import math
+from threading import get_ident
 
 import numpy as np
 
@@ -17,17 +18,18 @@ from src.fleetctrl.RidePoolingBatchOptimizationFleetControlBase import RidePooli
 from src.fleetctrl.planning.PlanRequest import LARGE_INT, PlanRequest
 from src.fleetctrl.planning.VehiclePlan import PlanStop, VehiclePlan
 from src.fleetctrl.pooling.batch.AlonsoMora.misc import getRTVkeyFromVehPlan
+from src.fleetctrl.pooling.immediate.PreviewRouting import PreviewRouting
 from src.fleetctrl.pooling.immediate.insertion import find_best_insertion, insert_prq_in_selected_veh_list
 from src.misc.config import decode_config_str
 from src.misc.globals import (
     G_NR_OPERATORS, G_OP_CONSTRAINT_RELAXATION, G_OP_LOCK_VID, G_OP_LOCK_VID_TIME,
-    G_OP_MAX_DTF, G_OP_MAX_WT, G_OP_MAX_WT_2, G_OP_OFF_TW, G_OP_VR_CTRL_F, G_PLANSTOP_STATES, G_RA_REOPT_TS,
-    G_RA_RP_BATCH_OPT, G_SIM_START_TIME, G_SIM_TIME_STEP, G_SLAVE_CPU, G_VERIFY_FLEET_STATE_CONSISTENCY,
-    VRL_STATES,
+    G_OP_MAX_DTF, G_OP_MAX_WT, G_OP_MAX_WT_2, G_OP_OFF_TW, G_OP_VR_CTRL_F, G_PLANSTOP_STATES, G_PRQS_ACC_OFFER,
+    G_RA_REOPT_TS, G_RA_RP_BATCH_OPT, G_SIM_START_TIME, G_SIM_TIME_STEP, G_SLAVE_CPU,
+    G_VERIFY_FLEET_STATE_CONSISTENCY, VRL_STATES,
 )
 from src.observer.batch.BatchResult import BatchResult, InsertionResult
 from src.observer.fleet_state import validation as fleet_validation
-from src.observer.fleet_state.FleetStateObserver import FleetStateObserver
+from src.observer.fleet_state.FleetStateObserver import FleetStateObserver, extract_vehicle_plan
 
 LOG = logging.getLogger(__name__)
 
@@ -69,8 +71,13 @@ class BatchAssignmentWithInsertionFleetControl(RidePoolingBatchOptimizationFleet
                          scenario_parameters, dir_names, op_charge_depot_infra, list_pub_charging_infra or [])
         # Keep the original search for objectives with different plan or routing semantics.
         self._use_idle_insertion = operator_attributes[G_OP_VR_CTRL_F]["func_key"] == "distance_and_user_times_with_walk"
+        # Only the configured read-only objective may see borrowed vehicle and request data.
+        self._preview_objective = self.vr_ctrl_f if self._use_idle_insertion else None
         self._admission_callback = None
         self._admitting = False
+        self._preview_context = None
+        self._previewing = False
+        self._booking_thread = None
         self._last_trigger = None
         self._request_limits = {}
         self.last_batch = None
@@ -119,11 +126,76 @@ class BatchAssignmentWithInsertionFleetControl(RidePoolingBatchOptimizationFleet
             self._admission_callback = None
             self._request_limits.clear()
 
+    def _check_preview_context(self, sim_time, snapshot_id):
+        if self._preview_context != (sim_time, snapshot_id, get_ident()) or self._previewing or self.new_requests:
+            raise RuntimeError(f"Insertion preview unavailable for {snapshot_id} at {sim_time}")
+        fleet_validation.validate_fleet_time(self, sim_time, snapshot_id)
+
+    def preview_insertion(self, sim_time, snapshot_id, trial_prq):
+        """Try one original request against the fleet before the first registration.
+
+        Return (vehicle ID, detached plan, incremental cost) or None if no
+        feasible insertion exists. No trial is registered, relaxed or committed.
+        Only the synchronous admission callback can use this query.
+        """
+        self._check_preview_context(sim_time, snapshot_id)
+        if type(trial_prq) is not PlanRequest:
+            raise TypeError("Insertion preview requires a native PlanRequest")
+        rid = trial_prq.get_rid_struct()
+        if rid in self.rq_dict:
+            raise RuntimeError(f"Cannot preview registered request {rid}")
+
+        self._previewing = True
+        try:
+            if self._preview_objective is None or self.vr_ctrl_f is not self._preview_objective:
+                raise ValueError("Insertion preview requires the original distance_and_user_times_with_walk objective")
+            candidate = self._find_insertion(sim_time, trial_prq)
+            if candidate is None:
+                return None
+            vid, plan, delta = candidate
+            if (vid not in self.veh_plans or plan.vid != vid or not math.isfinite(delta)
+                    or plan.pax_info.keys() != self.veh_plans[vid].pax_info.keys() | {rid}):
+                raise RuntimeError(f"Invalid insertion preview for {rid} on vehicle {vid}")
+            # Native copies can retain the baseline utility and share old
+            # boarding lists. Only the detached winner leaves the controller.
+            value = extract_vehicle_plan(plan)
+            value.utility = None
+            return vid, value, float(delta)
+        except Exception:
+            self._preview_context = None
+            raise
+        finally:
+            self._previewing = False
+
+    def close_insertion_preview(self, sim_time, snapshot_id):
+        """End all searches before the broker delivers the first passenger offer."""
+        self._check_preview_context(sim_time, snapshot_id)
+        self._preview_context = None
+        self._booking_thread = get_ident()
+
+    def register_accepted_request(self, rq, sim_time):
+        """Commit to service while leaving the new request unassigned for AM."""
+        if self._booking_thread != get_ident():
+            raise RuntimeError(f"Booking outside the admission callback at {sim_time}")
+        self.user_request(rq, sim_time)
+        # user_confirms_booking would also require an AM assignment immediately.
+        # Only installing an AM or insertion plan should set_request_assigned.
+        self.rq_dict[rq.get_rid_struct()].set_service_accepted()
+
     def user_request(self, rq, sim_time):
         """Register one immediate request while the admission callback is active."""
         rid = rq.get_rid_struct()
-        if not self._admitting or sim_time != self.sim_time or rid in self.rq_dict:
+        if not self._admitting or self._previewing or sim_time != self.sim_time or rid in self.rq_dict:
             raise RuntimeError(f"Unexpected or duplicate admission of {rid} at {sim_time}")
+        if self._booking_thread is not None:
+            # Stage 1 may still supply pre-admitted IDs. Once the broker closes
+            # preview, every registration needs the passenger's accepted quote.
+            offer = rq.return_offer(self.op_id)
+            if (self._booking_thread != get_ident() or rq.get_chosen_operator() != self.op_id
+                    or offer is None or offer.service_declined()
+                    or offer.traveler_id != rid or offer.operator_id != self.op_id):
+                raise RuntimeError(f"Request {rid} has no accepted initial offer")
+        self._preview_context = None
         super().user_request(rq, sim_time)
         prq = self.rq_dict.get(rid)
         if prq is None or prq.get_reservation_flag() or prq.get_current_offer() is not None:
@@ -156,9 +228,16 @@ class BatchAssignmentWithInsertionFleetControl(RidePoolingBatchOptimizationFleet
         # The callback may register new requests, but must leave existing plans intact.
         old = set(self.rq_dict)
         self._admitting = True
+        self._preview_context = (simulation_time, snapshot_id, get_ident())
         try:
             admitted = tuple(self._admission_callback(state)) if self._admission_callback else ()
+            if self._booking_thread is not None:
+                for rid in self.new_requests:
+                    if self.rq_dict[rid].status != G_PRQS_ACC_OFFER:
+                        raise RuntimeError(f"Missing service acceptance for {rid} at {simulation_time}")
         finally:
+            self._preview_context = None
+            self._booking_thread = None
             self._admitting = False
 
         # 3. Check membership in both request databases even when the full
@@ -280,18 +359,26 @@ class BatchAssignmentWithInsertionFleetControl(RidePoolingBatchOptimizationFleet
             return None
         return vehicle.vid, plan, score(simulation_time, vehicle, plan, requests, routing_engine) - baseline
 
+    def _preview_score(self, sim_time, vehicle, plan, requests, routing):
+        """Catch numerical errors before the search discards non-finite costs."""
+        value = self._preview_objective(sim_time, vehicle, plan, requests, routing)
+        baseline = plan.get_utility()
+        if not math.isfinite(value) or (baseline is not None and not math.isfinite(value - baseline)):
+            raise ValueError(f"Non-finite preview score for vehicle {vehicle.vid}")
+        return value
+
     def _find_insertion(self, simulation_time, trial):
         """Search all vehicles, including pickup and direct service at the end of a plan."""
-        # Score copies of the latest plans with only this request's limits relaxed.
+        # Use the caller's trial limits. Only post-AM insertion relaxes them.
         # The insertion routine may cache utilities on the plans it evaluates.
         requests = self.rq_dict.copy()
         requests[trial.get_rid_struct()] = trial
         use_direct = self._use_idle_insertion and type(trial) is PlanRequest
-        routing = self.routing_engine
+        routing = PreviewRouting(self.routing_engine) if self._previewing else self.routing_engine
 
         # Both search paths use VehiclePlan's time windows. A second check
         # against unrounded request times would discard native candidates.
-        score = self.vr_ctrl_f
+        score = self._preview_score if self._previewing else self.vr_ctrl_f
 
         # Re-evaluate eligibility after every commit. A vehicle used by the
         # previous insertion must now compete with its updated sequence of stops.
@@ -299,6 +386,13 @@ class BatchAssignmentWithInsertionFleetControl(RidePoolingBatchOptimizationFleet
         use_best_only = use_direct
         for vehicle in self.sim_vehicles:
             plan = self.veh_plans[vehicle.vid]
+            if self._previewing:
+                if (type(plan) is not VehiclePlan or "copy" in vars(plan)
+                        or any(type(stop).copy is not PlanStop.copy or "copy" in vars(stop)
+                               for stop in plan.list_plan_stops)):
+                    raise TypeError("Insertion preview requires standard plan and stop copies")
+                if plan.utility is not None and not math.isfinite(plan.utility):
+                    raise ValueError(f"Non-finite baseline utility for vehicle {vehicle.vid}")
             if use_direct and self._can_insert_directly(vehicle, plan):
                 option = self._idle_insertion(vehicle, plan.copy(), trial, simulation_time, routing, requests, score)
                 if option is not None:
