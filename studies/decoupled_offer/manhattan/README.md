@@ -1,0 +1,86 @@
+# Stage 2.5.5 · Manhattan 全天功能验收
+
+## 在 Ubuntu 手动启动
+
+```bash
+cd /home/dch/Projects/FleetPy/decouple
+bash studies/decoupled_offer/launch_manhattan.sh
+```
+
+入口创建 `stage255` 会话并进入汇总画面。按 `Ctrl+B`，松开后按 `D` 可退出画面，计算继续。返回时执行 `tmux attach -t stage255`。重复执行启动命令会连接同名活动会话。已结束的会话会改名保留，下一轮另建目录，不续写上次结果。
+
+默认使用 `/home/dch/miniconda3/envs/fleetpy/bin/python` 和相邻的 `dev_chenhao_ml`。需要调整并发时，可在首次启动命令前加 `WORKERS=8`。也可用 `FLEETPY_PYTHON`、`ML_ROOT` 指定其他路径。默认并发 12 个场景，按预计计算量从大到小排队。通过 Python multiprocessing 的 spawn 方式为每个任务创建新进程。仿真与分析分两轮运行，每轮最多 12 个进程。单场景 AM 及数值库线程数设为 1。
+
+每约 3 秒更新当前阶段的合计进度、批次与请求数、估计剩余时间及主机当地结束时间、CPU、1/5/15 分钟负载、内存、交换区和磁盘。仿真估时根据已完成的批次、请求、车队规模和待运行队列调整，早期估计可能随高峰需求变化。分析阶段取得完成样本后单独估时。FleetPy、求解器和 Python 输出均写入文件。
+
+### 更换并发数并复用已完成场景
+
+并发上限在启动时读取。确认上一轮已退出后，可在 Ubuntu 项目根目录执行以下命令。示例使用 30 个进程，实际并发还受剩余任务数限制。
+
+```bash
+previous=$(cat studies/decoupled_offer/results/stage255/full-latest.txt)
+WORKERS=30 REUSE_FROM="$previous" bash studies/decoupled_offer/launch_manhattan.sh
+```
+
+新目录的 `reused.json` 记录上一轮路径和复用的场景。驱动核对输入清单、项目提交、Python、求解器及 Manhattan 模块哈希。只有写出成功标记 `simulation.json`、正式批次和请求数齐全、尾程清空且原始输出文件齐备的场景才会复制。中途停止的场景从头运行。所有场景统一重新分析，原目录保持不变。只设置 `WORKERS` 会在启动新一轮时从头运行整个设计。
+
+| 启动参数 | 执行范围 | tmux 会话 |
+|---|---|---|
+| 无 | 检查全部输入，在 `smoke/` 跑短测，通过后跑 38 个全天场景并自动分析 | `stage255` |
+| `--check` | 只检查输入和配置，检查求解器包能否导入，不求解 | `stage255-check` |
+| `--smoke` | 11 月 12 日 00:00–00:15 的 10 种配置，包括全部 7 个配对，实际调用求解器并完成尾程及评价 | `stage255-smoke` |
+| `--stress` | 同一窗口，20% 需求，12、24、48 车，等待 480 秒，绕行 40%，单独检查首拒和补插 | `stage255-stress` |
+
+压力短测独立运行。两类短测均不计入 38 个正式场景。若自动短测有异常或检查失败，查看 `smoke/REPORT.md`。进入全天运行后，单场景异常保留原始文件，其他场景继续。
+
+## 场景设计
+
+使用 2018 年 11 月 11–18 日的 Manhattan 需求及 `Manhattan_2019_corrected` 路网。直接读取 ML 项目 `data/demand/Manhattan_2018/matched/Manhattan_2019_corrected/` 下 24 个已有的 `日期_sample_比例_1.csv` 文件。每个日期依次采用下表中的三组参数，共 24 个主场景。
+
+| 档位 | 需求样本 | 四座车 | 首报最大等待 | 最大绕行比例 |
+|---|---:|---:|---:|---:|
+| 低需求 | 10% | 180 | 300 秒 | 30% |
+| 中需求基准 | 20% | 350 | 480 秒 | 40% |
+| 高需求参考 | 50% | 750 | 720 秒 | 60% |
+
+另在 11 月 12 日周一和 17 日周六各添加 7 个对照。均从当天中需求基准出发，每次只改一个因素。
+
+| 因素 | 变体 |
+|---|---|
+| 车队 | 250、500 车 |
+| 等待 | 240、720 秒 |
+| 绕行 | 20%、80% |
+| 需求 | 10% 现有样本，保持 350 车、480 秒、40% |
+
+全日接收区间为 [0, 86400) 秒，排除同节点 OD，按 Demand 向下对齐至 30 秒，AM 周期也是 30 秒。每个场景有 2,880 批，合计 109,440 批。最后一批之后仅推进已接任务。保留 FleetPy 原有尾程上限。场景请求数包含同日样本的多次使用。
+
+输入来自 `ml_service_prediction_service_design_search/scenarios/` 的两份 `manhattan_20260729_*.csv` 及 `step00_const_man_static.yaml` 所对应的数据。每天的未锁车 750 车配置用作溯源。验收使用 [Stage 2 配置](../scenarios/constant_config_stage2.csv) 和 [本次参数](inputs.py)。8 天共用 `2018-11-12_mean_tt_factor.csv` 的固定旅行时间倍率 2.5152776437384685，路网矩阵维度为 4,411 × 4,411。预检核对节点、矩阵维度和抽样 OD，保存输入文件哈希与原配置差异。
+
+原始 ML 场景的再平衡、分区、动态变化和 ML 采集关闭。使用 `distance_and_user_times_with_walk`、VOT 0.45833、固定费用 100、随机种子 0 和解锁车辆指派。默认四座车标称续航 10,000 km，不设置电量对照或充电策略。原生 SOC 仅留作核验。使用即时 BasicRequest，有效首报均接受。补插只放宽等待，保持绕行约束。按这些条件解释结果，不从三种主档位的差值推断某个单一参数的效果。
+
+## 从结果定位问题
+
+```bash
+cd /home/dch/Projects/FleetPy/decouple
+out=$(cat studies/decoupled_offer/results/stage255/full-latest.txt)
+cat "$out/REPORT.md"
+```
+
+单独执行的预检、短测和压力短测分别读取 `check-latest.txt`、`smoke-latest.txt` 和 `stress-latest.txt`。每次运行保留新目录。
+
+| 文件 | 用途 |
+|---|---|
+| `manifest.json`、`inputs.json`、`grid.csv` | 主机、Git 版本、脚本哈希、输入校验值、原始与生效参数、每批应到人数及场景清单 |
+| `status.json`、`exit.json`、`driver.log` | 运行进度、退出状态及驱动日志。0 表示通过，1 表示运行异常，2 表示有待复核项 |
+| `REPORT.md`、`summary.json`、`scenarios.csv` | 所有任务的判定及逐场景统计。汇总人数只计通过的任务，异常单列 |
+| `comparisons.csv` | 仅在有配对时生成。双方都通过才计算变体减同日中需求基准的差值 |
+| 场景下的 `initial.csv`、`offers.csv`、`batches.jsonl`、`end.json` | 初始车况、原始报价与覆盖方式、冻结及 AM 输入摘要、改派与补插顺序、尾程与未完成任务 |
+| `standard/`、`service.csv`、`hourly.csv` | 原始乘客和车辆记录、原生评价、逐单首报与实际服务、逐小时准入和调度量 |
+| `audit.json`、`issues.jsonl`、`violations.csv` | 检查结果、运行时前 200 条异常、离线核对明细。连续时间偏差与原生约束失败分开 |
+| `failure.json`、`simulation.log`、`analysis.log` | 异常阶段、退出信息或调用栈、各阶段终端输出 |
+
+[仿真观察器](simulation.py)在测试进程中调用原有仿真、Broker、Offer 和控制器。按批检查一次冻结、独立首报和一次乘客选择，核对正式登记、AM 新单集合、旧单承诺、按序补插、计划与实际路线的联合站序和节点。全量冻结校验比较报价前和 AM 输入，逐次试插的深度隔离测试保留在 [2.5.1–2.5.4](../validation/README.md)。
+
+[离线分析](analysis.py)与[服务核对](service.py)从需求、初报、逐批和车辆文件重建服务。比较实际等待、乘车时间与原首报，误差方向为实际减首报。等待起点为对齐后的请求时刻。按最终承诺另算超限，单列补插后超过原等待窗口的数量。容量核对采用到站和离站时的人数。原生评价使用正式窗口，逐单核对包含尾程实际送达。
+
+配对按请求 ID、对齐时刻和两个 OD 节点匹配。同规模对照要求初始车队文件一致，同需求对照要求请求集合相同。需求比例变化时仅就交集计算获得或失去服务的数量。等待和乘车时长差仅使用双方均送达的请求。结果用于排查业务流程，保留原始异常并先讨论原因。

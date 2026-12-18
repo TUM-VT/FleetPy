@@ -93,7 +93,7 @@ class BatchAssignmentWithInsertionFleetControl(RidePoolingBatchOptimizationFleet
         if not isinstance(policy, dict) or not policy or not policy.keys() <= keys.keys():
             raise ValueError(f"Invalid {G_OP_CONSTRAINT_RELAXATION}: {policy!r}")
         # A finite value replaces the original limit in the same units.
-        # A missing key leaves that constraint unchanged on the first attempt.
+        # A missing key leaves that constraint unchanged at the configured level.
         for name, value in policy.items():
             if value == "unlimited":
                 continue
@@ -273,19 +273,12 @@ class BatchAssignmentWithInsertionFleetControl(RidePoolingBatchOptimizationFleet
         while queue:
             rid = queue[0]
             prq = self.rq_dict[rid]
-            trial = self._relax_request_constraints(prq)
-            candidate = self._find_insertion(simulation_time, trial)
-            retried = False
-            # Retry once only if removing the operator's wait limit actually
-            # widens the window. A passenger's own deadline still applies.
-            if candidate is None and trial.t_pu_latest < LARGE_INT:
-                fallback = self._relax_request_constraints(prq, unlimited_wait=True)
-                if fallback.t_pu_latest > trial.t_pu_latest:
-                    retried = True
-                    LOG.warning("Retrying %s without the operator waiting limit at %s", rid, simulation_time)
-                    trial = fallback
-                    candidate = self._find_insertion(simulation_time, trial)
-            if candidate is None:
+            # Compare costs across the entire fleet within the first feasible level.
+            for trial, level in self._insertion_trials(prq):
+                candidate = self._find_insertion(simulation_time, trial)
+                if candidate is not None:
+                    break
+            else:
                 # An admitted request cannot be dropped or deferred to the next batch.
                 raise RuntimeError(f"No feasible insertion at {simulation_time} for {rid}, "
                                    f"snapshot={result.snapshot_id}, queue={list(queue)}, "
@@ -296,7 +289,8 @@ class BatchAssignmentWithInsertionFleetControl(RidePoolingBatchOptimizationFleet
             self._commit_insertion(trial, vid, plan)
             assigned = self._check_assignments(assigned.keys() | {rid})
             pickups = tuple(r for stop in plan.list_plan_stops for r in stop.get_list_boarding_rids())
-            result.insertions.append(InsertionResult(rid, vid, prq.t_pu_latest, retried, pickups))
+            result.insertions.append(InsertionResult(rid, vid, prq.t_pu_latest, level == "unlimited_wait",
+                                                     pickups, search_level=level))
             queue.popleft()
 
         # 6. Publish only a complete assignment, including batches with no new demand.
@@ -304,6 +298,23 @@ class BatchAssignmentWithInsertionFleetControl(RidePoolingBatchOptimizationFleet
             raise RuntimeError(f"Unfinished batch at {simulation_time}: {assigned}")
         result.assignments = assigned
         self.last_batch, self.last_fleet_check = result, fleet_check
+
+    def _insertion_trials(self, prq: PlanRequest):
+        """Widen only the queue head's limits, skipping equivalent searches."""
+        yield copy(prq), "original"
+
+        configured = self._relax_request_constraints(prq)
+        wider_wait = configured.t_pu_latest > prq.t_pu_latest
+        unlimited = self.relaxation.get("waiting") == "unlimited"
+        if wider_wait or configured.max_trip_time > prq.max_trip_time:
+            yield configured, "unlimited_wait" if unlimited and wider_wait else "configured"
+
+        # Keep the configured detour policy and any passenger-specific limits.
+        if not unlimited and configured.t_pu_latest < LARGE_INT:
+            fallback = self._relax_request_constraints(prq, unlimited_wait=True)
+            if fallback.t_pu_latest > configured.t_pu_latest:
+                LOG.warning("Retrying %s without the operator waiting limit at %s", prq.get_rid_struct(), self.sim_time)
+                yield fallback, "unlimited_wait"
 
     def _relax_request_constraints(self, prq: PlanRequest, unlimited_wait=False) -> PlanRequest:
         """Modify only a trial request. Recompute the dependent drop-off bound too."""
@@ -450,7 +461,7 @@ class BatchAssignmentWithInsertionFleetControl(RidePoolingBatchOptimizationFleet
 
         # A replacement search backend might have used a wider trial window.
         # Check only the new request here, using PlanStop's rounding before
-        # replacing the temporary bounds with the promised pickup time.
+        # replacing the temporary bounds with the final service limits.
         pu, do = plan.get_pax_info(rid)
         if not (math.floor(trial.t_pu_earliest) <= pu <= math.ceil(trial.t_pu_latest)
                 and do <= math.ceil(pu + trial.max_trip_time) and do <= math.ceil(trial.t_do_latest)):
@@ -459,21 +470,22 @@ class BatchAssignmentWithInsertionFleetControl(RidePoolingBatchOptimizationFleet
         max_trip = prq.max_trip_time
         if "detour" in self.relaxation:
             max_trip = max(max_trip, do - pu)
-        # Store the unrounded pickup time on both the stop and PlanRequest.
-        # Test the final bounds on the candidate before updating the request
-        # shared by FleetControl and AM.
+        # Keep the original pickup slack for later AM batches. A late
+        # insertion extends the deadline only as far as its planned pickup.
+        deadline = max(prq.t_pu_latest, pu)
+        # Test the final bounds before updating the request shared with AM.
         final = copy(prq)
-        final.set_new_pickup_time_constraint(pu)
+        final.set_new_pickup_time_constraint(deadline)
         final.set_new_max_trip_time(max_trip)
         for stop in plan.list_plan_stops:
             if rid in stop.get_list_boarding_rids():
-                stop.update_rid_boarding_time_constraints(rid, new_latest_pickup_time=pu)
+                stop.update_rid_boarding_time_constraints(rid, new_latest_pickup_time=deadline)
             if rid in stop.get_list_alighting_rids():
                 stop.update_rid_alighting_time_constraints(rid, max_trip, final.t_do_latest)
         plan.set_utility(None)
         if not plan.update_tt_and_check_plan(vehicle, self.sim_time, self.routing_engine):
             raise RuntimeError(f"Invalid insertion of {rid} in vehicle {vid} at {self.sim_time}")
-        prq.set_new_pickup_time_constraint(pu)
+        prq.set_new_pickup_time_constraint(deadline)
         prq.set_new_max_trip_time(max_trip)
         # Invalidate old RV/RTV and request-pair caches before external assignment.
         # Re-adding a 'new' request here would double-process an immediate boarding.

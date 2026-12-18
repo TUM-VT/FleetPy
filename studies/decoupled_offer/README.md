@@ -121,10 +121,15 @@ read-only. Their nested lists and dictionaries are mutable.
 The only extra operator setting is `op_constraint_relaxation`. CSV accepts
 `waiting:unlimited`, `waiting:900`, `detour:80` or `waiting:900;detour:80`.
 A YAML constant can use `{waiting: unlimited}`. Numbers denote the replacement
-limit in seconds or percent. The default experiment lifts only the current
-request's operator wait limit. A finite policy that finds no plan can retry
-without that wait limit once. The result records this in `retried_without_wait`.
-Passenger-specific hard limits still apply.
+limit in seconds or percent. For each new booking left unassigned by AM,
+search the whole fleet under the original limits first. Only if that fails,
+try the configured relaxation, then remove the operator wait limit if doing
+so widens the window further. Skip identical limits. The default
+`waiting:unlimited` therefore has two levels. Passenger-specific limits
+and native stop rounding still apply. The cheapest feasible plan at the
+first successful level wins. `InsertionResult.search_level` records
+`original`, `configured` or `unlimited_wait`. Only the last level sets
+`retried_without_wait`, including a direct retry from the original window.
 
 ## Stage 2 initial offers
 
@@ -216,8 +221,9 @@ record registers its exact dataclass with
 therefore has no imports from the individual observation modules. Private
 comparison data cannot be passed through the public value-tree validator.
 
-Every insertion records the pickup order and the unrounded scheduled pickup
-as the new absolute deadline. The driver checks every subsequent batch while
+Every insertion records the pickup order and the later of the original
+deadline and unrounded planned pickup as the new absolute deadline.
+The driver checks every subsequent batch while
 the request is active. The request must still be assigned by AM and its
 deadline must stay unchanged, even if it moves to another vehicle.
 `service` contains actual pickup and drop-off times in seconds.
@@ -249,3 +255,82 @@ second extraction. Memory runs use a fresh process for each mode on macOS or
 Linux. Each reports process peak RSS on an untraced run and the largest Python
 allocation peak within a single call to each phase on a separate rerun.
 These peaks are measured independently and cannot be added.
+
+## Stage 2 matched replay and performance
+
+[run_stage2_pairs.py](run_stage2_pairs.py) runs each stage in a fresh process.
+The first Stage 2 run uses the production simulation step and verifies every
+pre-AM snapshot. Its ordered bookings become the Stage 1 admission input for
+every replay, including empty batches. Both stages load the full demand.
+Stage 1 follows its original post-dispatch confirmation path. Both stop
+optimizing at the same cutoff and finish existing trips through vehicle events.
+
+Run from the repository root with a working Gurobi license. Supply a fresh
+output path. The four-trip fixture uses one seat and dispatches at 0 and 60 s.
+The 100-trip example uses the standard initial location and SOC draws.
+
+```sh
+python -B studies/decoupled_offer/run_stage2_pairs.py \
+  --cases four,example --pairs 4 --output /tmp/stage2_small
+python -B studies/decoupled_offer/summarize_stage2.py \
+  /tmp/stage2_small --output /tmp/stage2_small.csv
+```
+
+Optional Manhattan cases use local FleetPy data. For example, `mh800w300s50`
+uses 800 four-seat vehicles, a 300 s initial wait limit and the 50% sample.
+The default sample is 20%. The experiment starts at 08:00, samples distinct
+initial nodes with seed 0, and applies a single fixed multiplier to the
+preprocessed router before the first step. It requires the network and matrices
+in `data/networks/Manhattan_2019_corrected/base`, the network's single-row
+`2018-11-12_mean_tt_factor.csv`, and the corresponding
+`2018-11-12_sample_20_1.csv` or `2018-11-12_sample_50_1.csv` in
+`data/demand/Manhattan_2018/matched/Manhattan_2019_corrected`.
+
+On Linux, choose distinct physical cores available to the process. Each CPU
+runs one case at a time and keeps both stages of a pair on that CPU. Omit
+`--cpus` for serial execution without affinity. Native AM stays single-core.
+
+```sh
+python -B studies/decoupled_offer/run_stage2_pairs.py \
+  --cases mh800w300,mh600w300,mh800w120,mh800w60 --cpus 16,18,20,22 \
+  --minutes 60 --pairs 2 --output /tmp/stage2_hour
+python -B studies/decoupled_offer/summarize_stage2.py \
+  /tmp/stage2_small /tmp/stage2_hour --output /tmp/stage2_summary.csv
+```
+
+Each case contains verification and profiling reports, alternating timing
+pairs, logs and a `timings.csv`. The [worker](benchmark_stage2.py) checks
+initial vehicles, OD and arrival order, AM assignments, insertion sequence,
+stop order, actual passenger events, vehicle leg hashes and final state.
+The [summary](summarize_stage2.py) checks every saved run against the first
+Stage 2 run and reports numeric differences in planned times and constraints
+with a 1e-8 s absolute limit. It counts cross-stage snapshot differences
+separately. A mismatch within a verified admission always aborts that run.
+
+- Timed pairs disable verification and phase instrumentation. `simulation_s`
+  includes steps and the final drain. `total_s` adds initialization. Both
+  exclude imports, inter-step auditing, report I/O and standard evaluation.
+  Percent changes use the median of individual paired ratios. The median
+  difference in peak RSS includes all process memory up to the end of service.
+- [Stage2Metrics](stage2_metrics.py) separately measures offer preparation
+  through validation, snapshot extraction, native AM and insertion. The offer
+  phase includes preview, search and plan copying. These nested times overlap.
+  `preview_work_copy_calls` counts copies of installed plans. Candidate copies
+  and additional private copies are recorded separately. Profiling times
+  include timer overhead and stay out of the paired speed comparison.
+
+## Stage 2.5 functional validation
+
+The [validation guide](validation/README.md) covers the isolated scenario and
+analysis pools, evidence formats, expected fault cases and repeatability checks.
+The [runner](run_validation.py) exercises independent quotes, frozen fleet
+state, passenger choice, booking, AM, insertion and final service. Results
+stay under a separate output directory for each run.
+
+## Stage 2.5.5 Manhattan
+
+The [full-day study](manhattan/README.md) adapts eight Manhattan demand days to
+three service designs and fourteen one-factor comparisons. Start it manually
+on Ubuntu with `bash studies/decoupled_offer/launch_manhattan.sh`. The launcher
+uses tmux for the input checks, short validation, simulations and offline audits.
+Each run uses a fresh directory under `results/stage255/`.
