@@ -289,7 +289,7 @@ class BatchAssignmentWithInsertionFleetControl(RidePoolingBatchOptimizationFleet
             self._commit_insertion(trial, vid, plan)
             assigned = self._check_assignments(assigned.keys() | {rid})
             pickups = tuple(r for stop in plan.list_plan_stops for r in stop.get_list_boarding_rids())
-            result.insertions.append(InsertionResult(rid, vid, prq.t_pu_latest, level == "unlimited_wait",
+            result.insertions.append(InsertionResult(rid, vid, float(prq.t_pu_latest), level == "unlimited_wait",
                                                      pickups, search_level=level))
             queue.popleft()
 
