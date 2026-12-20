@@ -86,6 +86,78 @@ Run the observer tests from the repository root with a working Gurobi license.
 PYTHONHASHSEED=0 python -B -m unittest discover -s test/decoupled_offer -p 'test_request_observer*.py' -v
 ```
 
+## Record a run and generate service labels
+
+Use a fresh output directory for each run. The driver enables request
+observation, retains the native files and skips aggregate KPI evaluation.
+Ordinary simulations have no recorder attached. From the repository root,
+run the 100-request example and the collection tests with a FleetPy environment
+and a working Gurobi license.
+
+```sh
+export PYTHONHASHSEED=0
+python -B studies/decoupled_offer/run_collection.py --collection-id demo --output /tmp/decoupled-demo
+python -B -m unittest discover -s test/decoupled_offer -p 'test_collection*.py' -v
+```
+
+For another single scenario, pass `--constant-config` and `--scenario-config`.
+For a prepared Manhattan run use `--manhattan-case /path/to/case.json` instead.
+The case must reference the network and demand on this host. The driver checks
+the constant time multiplier and applies it before loading demand. Only the
+static, shared router and single-operator BasicRequest workflow are supported.
+Each run gets a UUID by default. Assign a unique `--run-id` for each seed and
+replay if managing the identifiers yourself.
+
+The callback reads the observation frozen before choice after the step
+completes. It reuses the published offers and dispatch result. There is one
+input event per step, including empty steps and steps with only initial
+rejections. FleetPy executes the remaining trips after the admission window.
+
+| Path | Contents |
+|---|---|
+| `manifest.json` | Schema version, run identity, code version and local changes, configuration, units, clock, fleet, demand and routing fingerprints. |
+| `inputs/events.jsonl.gz` | Pre-choice fleet, ordered first predictions and eligible waiting requests. Each request points to its first prediction via `source_snapshot_id`. |
+| `audit/enquiries.jsonl.gz` | All inquiry IDs in arrival order. |
+| `audit/dispatch.jsonl.gz` | Bookings, AM assignments, fallback insertions and final assignments per step. |
+| `outcomes/offers.csv` | One row per inquiry with initial quote, rejection reason, candidate vehicle, choice and admission. |
+| `standard/` | Native FleetPy files used to reconcile passenger and vehicle events. |
+| `outcomes/labels.csv` | One row per inquiry with actual service, completion, tail flags and label validity. |
+| `summary.json` | Completion marker, counts, pending work, timings, file sizes and SHA-256 checksums. |
+
+Verify each complete run before selecting inputs. Discard failed or incomplete
+runs even if some files exist. A recorder failure leaves `failure.json` with
+the stage and error. The input reader only needs the manifest and events.
+Use the pre-choice events as the sole dynamic input and keep the remaining
+tables separate for diagnostics, supervision and evaluation.
+
+```python
+from pathlib import Path
+from studies.decoupled_offer.collection.recorder import verify_collection
+from studies.decoupled_offer.collection.serialization import iter_events
+
+root = Path("/tmp/decoupled-demo")
+summary = verify_collection(root)
+targets = sum(len(event["prediction_request_ids"]) for event in iter_events(root))
+assert targets == summary["counts"]["targets"]
+```
+
+Schema 1 uses `(collection_id, run_id, scenario_name, op_id)` plus `snapshot_id`
+for an event or `rid_struct` for a trip. Decode CSV `rid_struct` with
+`collection.serialization.loads`. The JSON codec uses `$tuple` for tuples
+and `$map` for ordered key-value pairs to preserve typed IDs. Native CSV IDs
+must remain unique when rendered as text and cannot contain a semicolon.
+For Manhattan, multiply base travel times by `travel_time_factor` exactly once.
+Observed times are already in simulation seconds.
+
+After the final vehicle updates, `generate_labels` checks passenger decisions,
+service vehicle, boarding and alighting positions and times. For `completed`
+trips, actual `wait_s` is pickup minus the first prediction time and `ride_s`
+is drop-off minus pickup. Zero wait is valid. Times continue beyond midnight.
+A `passenger_declined` row retains the first prediction reference. Initial
+rejections have status `no_service` and no such reference. Both leave the
+durations empty with `wait_valid=0` and `ride_valid=0`. Missing service for
+an admitted passenger fails the run.
+
 ## Reproduce the checks
 
 Run from the repository root in a FleetPy environment with a working Gurobi

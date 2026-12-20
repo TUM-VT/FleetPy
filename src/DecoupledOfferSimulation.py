@@ -35,6 +35,8 @@ class DecoupledOfferSimulation(BatchOfferSimulation):
         if params.get(G_OP_OFFER_MODULE) is None:
             params[G_OP_OFFER_MODULE] = "InsertionOffer"
         params.setdefault(G_SLAVE_CPU, 1)
+        # Study drivers may subscribe to completed steps without replacing the simulation loop.
+        self.batch_callback = None
         super().__init__(params)
 
     def check_sim_env_spec_inputs(self, scenario_parameters):
@@ -104,6 +106,8 @@ class DecoupledOfferSimulation(BatchOfferSimulation):
             for charging_operator in charging_operators.values():
                 charging_operator.time_trigger(sim_time)
         self.record_stats()
+        if self.batch_callback is not None:
+            self.batch_callback(self, sim_time)
 
     def record_remaining_assignments(self):
         """Finish booked trips through normal vehicle events without another admission."""

@@ -1,6 +1,7 @@
 """Quote each arrival independently against the same pre-admission fleet."""
 
 from collections.abc import Mapping
+from copy import deepcopy
 import math
 
 from src.fleetctrl.planning.PlanRequest import LARGE_INT, PlanRequest
@@ -159,6 +160,14 @@ class InsertionOffer(OfferBase):
             offer = TravellerOfferState(rid, self.op_id, wait, ride, int(max(fare, self.min_fare)), {})
             info["delta_cfv"] = float(delta)
         return OfferResult(rid, offer, plan, info, self._snapshot_id, self._sim_time, f"{self._snapshot_id}:{rid!r}")
+
+    def get_offer_summaries(self, snapshot_id):
+        """Copy the published quotes and candidate vehicle IDs without copying plans."""
+        if self._snapshot_id != snapshot_id or self._trials is not None or any(
+                status.status != "ready" for status in self._statuses.values()):
+            raise RuntimeError(f"No complete insertion offers for {snapshot_id}")
+        return {rid: (deepcopy(result.offer), result.vehicle_plan.vid if result.vehicle_plan is not None else None)
+                for rid, result in self._results.items()}
 
     def _collect_offers(self, rid_structs=None):
         ids = self._results if rid_structs is None else rid_structs
