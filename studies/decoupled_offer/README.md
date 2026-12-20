@@ -158,6 +158,68 @@ rejections have status `no_service` and no such reference. Both leave the
 durations empty with `wait_valid=0` and `ride_valid=0`. Missing service for
 an admitted passenger fails the run.
 
+## Audit a Manhattan pilot
+
+Run paired workers in separate Linux processes from the repository root.
+The default data directory must contain the matched Manhattan 2018 demand
+and the corrected 2019 network with the static factor file. Override it with
+`--data` on both workers if needed. A one-hour window ends at 3600 seconds
+exclusive. Use 86400 and fresh paths for the full day. Both workers keep the
+same clock, seed, routing multiplier, single-core AM settings and fleet checks.
+They drain accepted requests after the last arrival batch.
+
+```sh
+export PYTHONHASHSEED=0 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_NUM_THREADS=1
+pilot=studies/decoupled_offer/run_manhattan_pilot.py
+root=studies/decoupled_offer/results/pilot
+python -B "$pilot" --end 3600 --output "$root/hour_off"
+python -B "$pilot" --end 3600 --collect --output "$root/hour_on"
+python -B studies/decoupled_offer/validate_manhattan_pilot.py \
+    --left "$root/hour_off" --right "$root/hour_on" --workers 30 --output "$root/hour.json"
+```
+
+The measured worker uses the F_11 design with 750 vehicles, 50% demand on
+11 November, 720 seconds maximum wait and 60% maximum detour. The simulation
+runs in order. Only independent simulations and offline event checks can run
+concurrently. The validator checks file integrity and the base network before
+checking every plan, OD, route leg, ongoing exchange and stop. A single
+ordered pass reconciles original demand, initial offers, source references,
+effective constraints, assignments, passenger outcomes and actual vehicle
+events. The first 01:00 snapshot belongs to the full-day run. Later demand
+and the service drain can change actual service across windows.
+
+The comparison uses per-step digests for initial offers including their
+candidate vehicle, choices, AM assignments, insertions, installed assignments
+and planned visits. It also compares native passenger, vehicle, fleet type and
+boundary state files. The process exits with code 2 **after writing the report**
+when the two trajectories differ. A failed data check raises an error. Read
+`audit.service.native_overruns` separately from `continuous_only_overruns`
+because FleetPy rounds deadlines to integer seconds. Use `--compare-only` for
+a second comparison of two runs that have already been checked.
+
+The native AM tree search can stop at a wall-time threshold per vehicle.
+Compare two repetitions of the same arm before attributing divergence to
+collection. For an additional timing-independent tree search diagnostic, use
+fresh output paths and make the same change to **both** arms. Keep the
+original timed pair for performance reporting.
+
+```python
+from pathlib import Path
+from studies.decoupled_offer.run_manhattan_pilot import make_case, run
+
+# Run each arm in a separate process. Change collect and the output path together.
+case = make_case(Path("data"), 3600)
+case["params"]["op_treebuild_timeout_per_veh"] = 0
+run(case, Path("studies/decoupled_offer/results/pilot/diag_on").resolve(), collect=True)
+```
+
+`metrics.json` reports elapsed and process CPU seconds from simulation
+construction through finalization. `net_s` removes the shared comparison
+probe from elapsed time. The Linux process peak RSS is in KiB. File sizes
+are logical bytes excluding the pilot's case, trace and metrics. The
+recorder's in-simulation timing is included in elapsed time. Memory and
+time used for offline validation are separate from collection costs.
+
 ## Reproduce the checks
 
 Run from the repository root in a FleetPy environment with a working Gurobi
