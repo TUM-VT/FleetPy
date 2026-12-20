@@ -7,6 +7,7 @@ controller checks the registration of new requests separately.
 from copy import deepcopy
 from dataclasses import dataclass, fields, is_dataclass
 from hashlib import sha256
+import math
 from typing import TYPE_CHECKING, Literal, Optional
 
 from src.observer.fleet_state.FleetState import FleetState, PlanRequestState, VehiclePlanState, VehicleState
@@ -75,6 +76,9 @@ def validate_fleet_context(state, op_id):
         raise TypeError("Fleet state snapshot ID must be a string or None")
     if state.routing_state_reference is not None and type(state.routing_state_reference) is not str:
         raise TypeError("Routing state reference must be a string or None")
+    factor = state.travel_time_factor
+    if factor is not None and (type(factor) not in (int, float) or not math.isfinite(factor) or factor <= 0):
+        raise ValueError("Invalid routing travel time factor")
     if type(state.vehicles) is not list or type(state.vehicle_plans) is not dict:
         raise TypeError("Fleet vehicles and vehicle plans must be a list and a dictionary")
     vehicle_ids = set()
@@ -83,6 +87,10 @@ def validate_fleet_context(state, op_id):
             raise TypeError("Fleet vehicles must be VehicleState records with integer IDs")
         if type(vehicle.op_id) is not int or vehicle.op_id != op_id or vehicle.vid in vehicle_ids:
             raise ValueError("Fleet vehicle has a mismatched operator or duplicate ID")
+        remaining = vehicle.cl_remaining_time
+        if remaining is not None and (type(remaining) not in (int, float)
+                                      or not math.isfinite(remaining) or remaining < 0):
+            raise ValueError(f"Invalid remaining activity time for vehicle {vehicle.vid}")
         vehicle_ids.add(vehicle.vid)
     if state.vehicle_plans.keys() != vehicle_ids:
         raise ValueError("Fleet vehicle plans must cover exactly the supplied vehicles")

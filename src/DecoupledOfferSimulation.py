@@ -1,8 +1,10 @@
 """Run independent initial offers and one batch assignment per simulation step."""
 
+import numpy as np
+
 from src.BatchOfferSimulation import BatchOfferSimulation
 from src.misc.globals import (
-    G_BROKER_TYPE, G_NW_DYNAMIC_F, G_OP_DYN_FS_M, G_OP_DYN_P_M, G_OP_MODULE, G_OP_OFFER_MODULE,
+    G_BROKER_TYPE, G_NW_DYNAMIC_F, G_OBSERVE_REQUESTS, G_OP_DYN_FS_M, G_OP_DYN_P_M, G_OP_MODULE, G_OP_OFFER_MODULE,
     G_OP_REPO_M, G_OP_VR_CTRL_F, G_PA_RQ_FILE, G_PT_OPERATOR_TYPE, G_RA_OP_NW_DYN_F,
     G_RA_REOPT_TS, G_RA_RES_MOD, G_RA_RP_BATCH_OPT, G_RQ_TYP1, G_SLAVE_CPU,
 )
@@ -15,7 +17,7 @@ INPUT_PARAMETERS_DecoupledOfferSimulation = {
     "doc": "Quote before admission, then optimize and serve all bookings with one ride-pooling operator.",
     "inherit": "BatchOfferSimulation",
     "input_parameters_mandatory": [],
-    "input_parameters_optional": [G_BROKER_TYPE, G_OP_OFFER_MODULE],
+    "input_parameters_optional": [G_BROKER_TYPE, G_OP_OFFER_MODULE, G_OBSERVE_REQUESTS],
     "mandatory_modules": [],
     "optional_modules": [],
 }
@@ -39,6 +41,9 @@ class DecoupledOfferSimulation(BatchOfferSimulation):
         """Reject incompatible booking paths before the output directory is cleared."""
         if self.n_op != 1 or scenario_parameters[G_SLAVE_CPU] != 1:
             raise ValueError("DecoupledOfferSimulation requires one operator and single-core assignment")
+        observe = scenario_parameters.get(G_OBSERVE_REQUESTS)
+        if observe is not None and not isinstance(observe, (bool, np.bool_)):
+            raise ValueError(f"{G_OBSERVE_REQUESTS} must be a boolean, got {observe!r}")
         attrs = self.list_op_dicts[0]
         if (self.time_step <= 0 or self.time_step != attrs.get(G_RA_REOPT_TS)
                 or self.start_time % self.time_step or self.end_time % self.time_step

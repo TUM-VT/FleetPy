@@ -131,6 +131,17 @@ class BatchAssignmentWithInsertionFleetControl(RidePoolingBatchOptimizationFleet
             raise RuntimeError(f"Insertion preview unavailable for {snapshot_id} at {sim_time}")
         fleet_validation.validate_fleet_time(self, sim_time, snapshot_id)
 
+    def get_optimizable_request_ids(self):
+        """Return a detached set of IDs eligible for global vehicle assignment.
+
+        Use the base request for AM vehicle locks, including locks to vehicle
+        zero. The incremental computation queue omits many eligible old trips.
+        """
+        am = self.RPBO_Module
+        return frozenset(rid for rid in am.active_requests
+                         if am.rid_to_consider_for_global_optimisation.get(rid) is not None
+                         and am._get_associated_baserid(rid) not in am.r2v_locked)
+
     def preview_insertion(self, sim_time, snapshot_id, trial_prq):
         """Try one original request against the fleet before the first registration.
 

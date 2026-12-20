@@ -71,7 +71,8 @@ class VehicleState:
     ``pax`` records the simulation vehicle's passenger list at this instant.
     During boarding, consult the first leg of the ordered ``assigned_route``
     before deriving occupancy after the stop. ``distance_cost`` follows
-    FleetPy's per-meter convention.
+    FleetPy's per-meter convention. A stationary activity may have a
+    remaining duration. This field is not an ETA for a moving vehicle.
     """
 
     op_id: int
@@ -90,6 +91,7 @@ class VehicleState:
     pax: List[VehicleRequestState]
     assigned_route: List[VehicleRouteLegState]
     cl_start_time: Optional[float]
+    cl_remaining_time: Optional[float] = None
 
 
 @register_record
@@ -226,3 +228,5 @@ class FleetState:
     active_plan_requests: Dict[RequestId, PlanRequestState]
     snapshot_id: Optional[str] = None
     routing_state_reference: Optional[str] = None
+    # Applied by the router in addition to the base network travel times.
+    travel_time_factor: Optional[float] = None

@@ -4,10 +4,11 @@ from collections.abc import Mapping
 import math
 
 from src.broker.BrokerBasic import BrokerBasic
-from src.misc.globals import G_OFFER_REJECTION_REASON, REJECTION_REASON
+from src.misc.globals import G_OBSERVE_REQUESTS, G_OFFER_REJECTION_REASON, REJECTION_REASON
 from src.observer.fleet_state.FleetStateObserver import batch_snapshot_id
 from src.observer.fleet_state.validation import validate_fleet_context
 from src.observer.offer.validation import validate_offer_result
+from src.observer.request.RequestObserver import RequestObserver
 from src.observer.validation import is_request_id
 from src.simulation.Offers import Rejection, TravellerOffer
 
@@ -45,9 +46,12 @@ class DecoupledOfferBroker(BrokerBasic):
         self.offer_module = offer_module
         self.last_snapshot_id = None
         self.last_decisions = {}
+        self.request_observer = RequestObserver() if scenario_parameters.get(G_OBSERVE_REQUESTS) else None
+        self.last_request_batch = None
 
     def admit_batch(self, sim_time, arrivals, state):
         """Return accepted IDs in arrival order for the controller's current solve."""
+        self.last_request_batch = None
         op = self.operator
         vehicle_ids = validate_fleet_context(state, op.op_id)
         if state.sim_time != sim_time or state.snapshot_id != batch_snapshot_id(op.op_id, sim_time):
@@ -66,8 +70,19 @@ class DecoupledOfferBroker(BrokerBasic):
             raise RuntimeError(f"Incomplete arrival batch at {sim_time}")
 
         waiting = set(self.demand.waiting_rq)
-        offers = self._initial_offers(requests, state, vehicle_ids)
+        observer = self.request_observer
+        if observer is None:
+            offers = self._initial_offers(requests, state, vehicle_ids)
+        else:
+            arrivals = tuple(requests)
+            old = observer.waiting_requests(state, waiting, op.get_optimizable_request_ids())
+            trials = {}
+            offers = self._initial_offers(requests, state, vehicle_ids, trial_states=trials)
         op.close_insertion_preview(sim_time, state.snapshot_id)
+        if observer is not None:
+            # Pass only membership, never a quote, candidate vehicle or passenger decision.
+            targets = tuple(rid for rid in arrivals if not offers[rid].service_declined())
+            self.last_request_batch = observer.observe(state, arrivals, trials, targets, old)
 
         # Finish every decision before registering even the first passenger.
         decisions = {}
@@ -95,14 +110,23 @@ class DecoupledOfferBroker(BrokerBasic):
 
         if self.demand.undecided_rq or self.demand.waiting_rq.keys() != waiting.union(accepted):
             raise RuntimeError(f"Waiting requests disagree with bookings at {sim_time}")
+        if self.request_observer is not None and op.verify_fleet_state_consistency:
+            # Check the live optimizer after registration, before dispatch.
+            # A passenger who declined a valid quote remains a prediction target.
+            expected = set(accepted).union(self.last_request_batch.reoptimization_request_ids)
+            eligible = op.get_optimizable_request_ids()
+            if eligible != expected:
+                raise RuntimeError(f"AM request eligibility changed at {state.snapshot_id}: {eligible ^ expected}")
         self.last_snapshot_id = state.snapshot_id
         self.last_decisions = decisions
         return tuple(accepted)
 
-    def _initial_offers(self, requests, state, vehicle_ids):
-        """Validate the entire set of replies before starting delivery."""
+    def _initial_offers(self, requests, state, vehicle_ids, *, trial_states=None):
+        """Optionally copy original limits, then validate every reply before delivery."""
         module = self.offer_module
         module.receive_local_batch(state.sim_time, state.snapshot_id, requests, self.operator.preview_insertion)
+        if trial_states is not None:
+            trial_states.update(module.get_trial_request_states())
         module.time_trigger(state.sim_time)
         for rid in requests:
             status = module.get_request_status(rid)

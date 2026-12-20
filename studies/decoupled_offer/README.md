@@ -46,6 +46,46 @@ The simulation runs 120 decision steps from 0 through 7140 s. After the
 offers or optimization. The simulation raises if passengers remain after
 the standard final vehicle updates.
 
+## Observe requests before passenger choice
+
+Set `observe_requests` to `True` in a `DecoupledOfferSimulation` scenario to
+retain the latest [RequestBatch](../../src/observer/request/RequestState.py)
+in `sim.broker.last_request_batch`. The default is `False`, which leaves this
+attribute empty. This option produces in-memory observations only.
+
+The [RequestObserver](../../src/observer/request/RequestObserver.py) shares the
+controller's detached `fleet_state`. Treat its nested containers as read-only.
+Each step publishes one batch after validating all replies and closing preview,
+before the first passenger receives an offer. Read it after each successful
+`step`, including steps with no arrivals or no feasible offers.
+
+| Field | Contents |
+|---|---|
+| `new_request_ids` | All delivered inquiries in arrival order, for coverage statistics only. |
+| `prediction_requests` | New trips with a feasible initial offer, in arrival order. The limits come from the original pre-preview requests. |
+| `reoptimization_requests` | Previously booked trips still waiting and eligible for global vehicle reassignment. Each row gives the current limits and the original `source_snapshot_id`. |
+
+Use `prediction_request_ids` and `reoptimization_request_ids` to address the
+two ordered groups. Only the first group receives predictions. A passenger who
+declines a feasible quote remains in that group. A later assignment or insertion
+cannot change the group's membership. The observer retains a first-prediction
+index for the run, so request IDs must be unique within the input.
+
+`fleet_state.travel_time_factor` records the router's additional multiplier
+when set. `VehicleState.cl_remaining_time` records a stationary activity's
+remaining seconds when available. Derive occupancy from both sides of any
+boarding activity already in progress.
+
+With both `observe_requests` and `verify_fleet_state_consistency` enabled,
+the broker checks AM eligibility again after registration against the union
+of accepted new trips and eligible waiting trips.
+
+Run the observer tests from the repository root with a working Gurobi license.
+
+```sh
+PYTHONHASHSEED=0 python -B -m unittest discover -s test/decoupled_offer -p 'test_request_observer*.py' -v
+```
+
 ## Reproduce the checks
 
 Run from the repository root in a FleetPy environment with a working Gurobi

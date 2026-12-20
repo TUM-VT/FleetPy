@@ -11,7 +11,7 @@ from src.misc.globals import (
     G_OP_MAX_DTF, G_OP_MAX_WT, G_OP_MIN_DTW, G_OP_MIN_WT, REJECTION_REASON,
 )
 from src.observer.fleet_state.FleetState import TravellerOfferState, VehiclePlanState
-from src.observer.fleet_state.FleetStateObserver import batch_snapshot_id
+from src.observer.fleet_state.FleetStateObserver import batch_snapshot_id, extract_plan_request
 from src.observer.offer.OfferResult import OfferResult, RequestStatus
 from src.observer.offer.validation import validate_offer_result
 from src.observer.validation import is_request_id
@@ -100,6 +100,12 @@ class InsertionOffer(OfferBase):
             self._fail_batch(exc)
             raise
         self._preview = preview
+
+    def get_trial_request_states(self):
+        """Detach original constraints before the first preview consumes the batch."""
+        if self._trials is None or self._preview is None:
+            raise RuntimeError("Trial requests are available only before insertion preview")
+        return {rid: extract_plan_request(prq) for rid, prq in self._trials.items()}
 
     def time_trigger(self, sim_time):
         """Publish the complete batch atomically, including ordinary rejections."""

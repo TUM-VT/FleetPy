@@ -95,9 +95,9 @@ def _capture(sim, trace, refuse):
         checkpoint("frozen", state=state)
         return state
 
-    def initial(original, requests, state, vehicle_ids):
+    def initial(original, requests, state, vehicle_ids, **kwargs):
         event("quote", list(requests))
-        result = original(requests, state, vehicle_ids)
+        result = original(requests, state, vehicle_ids, **kwargs)
         checkpoint("quoted")
         event("published", list(result))
         return result

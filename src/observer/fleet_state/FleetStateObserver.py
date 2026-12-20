@@ -80,16 +80,15 @@ def extract_vehicle_plan(plan) -> VehiclePlanState:
     return _record(VehiclePlanState, plan, list_plan_stops=stops)
 
 
-def _request(prq):
+def extract_plan_request(prq) -> PlanRequestState:
     """Copy the effective planning limits and detach any offer already stored."""
     offer = None if prq.offer is None else _record(TravellerOfferState, prq.offer)
     return _record(PlanRequestState, prq, rid_struct=_value(prq.get_rid_struct()), offer=offer)
 
 
-def _routing_reference(controller):
+def _routing_reference(controller, factor):
     """Identify the fixed network and its clock. Routing query caches may grow."""
     network = controller.routing_engine
-    factor = getattr(network, "_current_tt_factor", getattr(network, "tt_factor", None))
     tt_path = getattr(network, "_current_tt_path", None)
     return (f"{type(network).__name__} {network.network_name_dir} sim_time={network.sim_time} "
             f"factor={factor} tt_path={tt_path} new_travel_times_loaded={controller.new_travel_times_loaded}")
@@ -112,12 +111,15 @@ class FleetStateObserver(ObserverBase):
         """
         snapshot_id = batch_snapshot_id(controller.op_id, sim_time)
         validate_fleet_time(controller, sim_time, snapshot_id)
+        network = controller.routing_engine
+        factor = getattr(network, "_current_tt_factor", getattr(network, "tt_factor", None))
         return FleetState(
             op_id=controller.op_id, sim_time=sim_time, snapshot_id=snapshot_id,
-            routing_state_reference=_routing_reference(controller),
+            routing_state_reference=_routing_reference(controller, factor),
+            travel_time_factor=_value(factor),
             vehicles=[_vehicle(veh) for veh in controller.sim_vehicles],
             vehicle_plans={vid: extract_vehicle_plan(plan) for vid, plan in controller.veh_plans.items()},
-            active_plan_requests={rid: _request(prq) for rid, prq in controller.rq_dict.items()
+            active_plan_requests={rid: extract_plan_request(prq) for rid, prq in controller.rq_dict.items()
                                   if rid not in admitted_ids},
         )
 

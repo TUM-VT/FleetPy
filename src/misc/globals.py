@@ -36,6 +36,7 @@ G_LOG_GUROBI = "log_gurobi" # optional; if True gurobi output file written -> de
 # general optional input
 # The admission snapshot is always taken. This flag enables the full comparison before AM.
 G_VERIFY_FLEET_STATE_CONSISTENCY = "verify_fleet_state_consistency"
+G_OBSERVE_REQUESTS = "observe_requests"
 G_ZONE_SYSTEM_NAME = "zone_system_name"
 G_INIT_STATE_SCENARIO = "initial_state_scenario"
 G_ENERGY_EMISSIONS = "co2_per_kWh"
