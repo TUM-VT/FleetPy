@@ -508,3 +508,58 @@ three service designs and fourteen one-factor comparisons. Start it manually
 on Ubuntu with `bash studies/decoupled_offer/launch_manhattan.sh`. The launcher
 uses tmux for the input checks, short validation, simulations and offline audits.
 Each run uses a fresh directory under `results/stage255/`.
+
+## Manhattan multiscale search
+
+The registered grid in `scenarios/manhattan_multiscale.csv` crosses the 10%, 20% and
+50% demand samples with nine proportional fleet sizes, three waiting limits and three
+detour limits on November 12, 15 and 17, 2018. Keep all variants of each day in one
+data split. Use the existing FleetPy environment and the same static network, vehicle,
+AM and offer settings as the Manhattan collection pilot. Each worker uses one CPU.
+
+Run from the repository root on Ubuntu with the four batch tool scripts in `TOOL`.
+Choose a fresh absolute `BASE` on the local SSD for each independent experiment.
+Keep inputs, code and environment fixed until completion. The scheduler checks the
+tool version and installs its hooks only in the newly prepared runner.
+
+```bash
+S="$PWD/studies/decoupled_offer/manhattan"
+RUN="$BASE/run"
+python -B -m studies.decoupled_offer.manhattan.search --output "$BASE/cases"
+python -B "$TOOL/batch.py" prepare "$RUN" --host ubuntu --repo "$PWD" \
+    --adapter "$S/search_adapter.py" --jobs "$BASE/cases/jobs.jsonl" --workers 30
+python -B "$S/search_schedule.py" "$RUN"
+python -B "$RUN/batch.py" start "$RUN"
+python -B "$RUN/batch.py" status "$RUN"
+```
+
+For a separate smoke run, prepare a different directory and pass `--limit 3 --end 300`
+to the generator. Each job has a fresh run ID. Its worker verifies input hashes,
+measures the unchanged simulation and checks the collection and service labels.
+See `results/<scenario_name>/run/` and `results/<scenario_name>/metrics.json` in the
+batch. Use `search_adapter.verify_result(job, output)` for a repeat integrity check.
+Use `validate_manhattan_pilot.audit(output / "run", workers)` with the original input
+files for the independent, more expensive per-event and trajectory checks.
+
+The controller schedules the smaller tiers first and uses observed durations to
+avoid starting jobs too late. From 23:00 to 07:30 Europe/Berlin it admits no jobs.
+Interrupted attempts restart from the beginning. It retains at most two existing
+attempts overnight, longest elapsed time first. A job qualifies after 12 hours or
+after 6 hours at 50% demand if elapsed time divided by progress exceeds 15.5 hours.
+The retained set cannot grow during the night. Manual `pause "$RUN" --now --hold`
+takes precedence and needs an explicit `resume "$RUN"`. The controller runs inside
+tmux and must stay alive. A host reboot needs manual inspection. The displayed ETA
+is workload time and excludes future quiet periods. See `quiet-hours.jsonl` for actual
+transitions. The overnight rules use the local calendar including DST.
+
+After all 729 jobs pass, run the following command once with a new output directory.
+
+```bash
+python -B -m studies.decoupled_offer.manhattan.search_summary --run "$RUN" --output "$BASE/summary"
+```
+
+The two daily yields count absolute waiting errors of at least 60 seconds and ride
+errors of at least 120 seconds per 1,000 enquiries. References are 150, 300 and
+750 vehicles at 12 minutes and 60% detour. The screening compares balanced yields
+and day-level coverage, using unfiltered vehicle-request pairs as a cost proxy.
+The shortlist still needs graph measurements and held-out prediction experiments.
