@@ -16,16 +16,15 @@ import numpy as np
 
 from src.fleetctrl.RidePoolingBatchOptimizationFleetControlBase import RidePoolingBatchOptimizationFleetControlBase
 from src.fleetctrl.planning.PlanRequest import LARGE_INT, PlanRequest
-from src.fleetctrl.planning.VehiclePlan import PlanStop, VehiclePlan
 from src.fleetctrl.pooling.batch.AlonsoMora.misc import getRTVkeyFromVehPlan
 from src.fleetctrl.pooling.immediate.PreviewRouting import PreviewRouting
-from src.fleetctrl.pooling.immediate.insertion import find_best_insertion, insert_prq_in_selected_veh_list
+from src.fleetctrl.pooling.immediate.decoupled_insertion import find_insertion
 from src.misc.config import decode_config_str
 from src.misc.globals import (
     G_NR_OPERATORS, G_OP_CONSTRAINT_RELAXATION, G_OP_LOCK_VID, G_OP_LOCK_VID_TIME,
-    G_OP_MAX_DTF, G_OP_MAX_WT, G_OP_MAX_WT_2, G_OP_OFF_TW, G_OP_VR_CTRL_F, G_PLANSTOP_STATES, G_PRQS_ACC_OFFER,
+    G_OP_MAX_DTF, G_OP_MAX_WT, G_OP_MAX_WT_2, G_OP_OFF_TW, G_OP_VR_CTRL_F, G_PRQS_ACC_OFFER,
     G_RA_REOPT_TS, G_RA_RP_BATCH_OPT, G_SIM_START_TIME, G_SIM_TIME_STEP, G_SLAVE_CPU,
-    G_VERIFY_FLEET_STATE_CONSISTENCY, VRL_STATES,
+    G_VERIFY_FLEET_STATE_CONSISTENCY,
 )
 from src.observer.batch.BatchResult import BatchResult, InsertionResult
 from src.observer.fleet_state import validation as fleet_validation
@@ -349,38 +348,6 @@ class BatchAssignmentWithInsertionFleetControl(RidePoolingBatchOptimizationFleet
         trial.set_new_max_trip_time(trial.max_trip_time)
         return trial
 
-    def _can_insert_directly(self, vehicle, plan):
-        """Only a genuinely idle vehicle has exactly one pickup/drop-off ordering."""
-        vid = vehicle.vid
-        return (type(plan) is VehiclePlan and plan.vid == vid and vehicle.status == VRL_STATES.IDLE
-                and not vehicle.pax and not vehicle.assigned_route and not plan.list_plan_stops and not plan.pax_info
-                and self.RPBO_Module.current_assignments.get(vid) is None and not self.RPBO_Module.v2r_locked.get(vid))
-
-    def _idle_insertion(self, vehicle, plan, trial, simulation_time, routing_engine, requests, score):
-        """Check the sole two-stop candidate once on a private copy of the empty plan."""
-        baseline = plan.get_utility()
-        if baseline is None:
-            baseline = score(simulation_time, vehicle, plan, requests, routing_engine)
-            plan.set_utility(baseline)
-
-        rid = trial.get_rid_struct()
-        origin, earliest, latest = trial.get_o_stop_info()
-        destination, _, max_ride = trial.get_d_stop_info()
-        # Match the copied boarding stops returned by simple_insert. Each stop
-        # owns its constraint dictionaries, including those filled at commit.
-        plan.list_plan_stops = [
-            PlanStop(origin, boarding_dict={1: [rid]}, change_nr_pax=trial.nr_pax, duration=self.const_bt,
-                     earliest_pickup_time_dict={rid: earliest}, latest_pickup_time_dict={rid: latest},
-                     max_trip_time_dict={}, latest_arrival_time_dict={}, planstop_state=G_PLANSTOP_STATES.BOARDING),
-            PlanStop(destination, boarding_dict={-1: [rid]}, change_nr_pax=-trial.nr_pax, duration=self.const_bt,
-                     earliest_pickup_time_dict={}, latest_pickup_time_dict={}, max_trip_time_dict={rid: max_ride},
-                     latest_arrival_time_dict={}, planstop_state=G_PLANSTOP_STATES.BOARDING),
-        ]
-        # VehiclePlan checks both legs, including capacity, SOC and boarding time.
-        if not plan.update_tt_and_check_plan(vehicle, simulation_time, routing_engine):
-            return None
-        return vehicle.vid, plan, score(simulation_time, vehicle, plan, requests, routing_engine) - baseline
-
     def _preview_score(self, sim_time, vehicle, plan, requests, routing):
         """Catch numerical errors before the search discards non-finite costs."""
         value = self._preview_objective(sim_time, vehicle, plan, requests, routing)
@@ -390,71 +357,11 @@ class BatchAssignmentWithInsertionFleetControl(RidePoolingBatchOptimizationFleet
         return value
 
     def _find_insertion(self, simulation_time, trial):
-        """Search all vehicles, including pickup and direct service at the end of a plan."""
-        # Use the caller's trial limits. Only post-AM insertion relaxes them.
-        # The insertion routine may cache utilities on the plans it evaluates.
-        requests = self.rq_dict.copy()
-        requests[trial.get_rid_struct()] = trial
-        use_direct = self._use_idle_insertion and type(trial) is PlanRequest
+        """Use the same search for previews and recovery, with separate routing and scoring permissions."""
         routing = PreviewRouting(self.routing_engine) if self._previewing else self.routing_engine
-
-        # Both search paths use VehiclePlan's time windows. A second check
-        # against unrounded request times would discard native candidates.
         score = self._preview_score if self._previewing else self.vr_ctrl_f
-
-        # Re-evaluate eligibility after every commit. A vehicle used by the
-        # previous insertion must now compete with its updated sequence of stops.
-        options, remaining = [], []
-        use_best_only = use_direct
-        for vehicle in self.sim_vehicles:
-            plan = self.veh_plans[vehicle.vid]
-            if self._previewing:
-                if (type(plan) is not VehiclePlan or "copy" in vars(plan)
-                        or any(type(stop).copy is not PlanStop.copy or "copy" in vars(stop)
-                               for stop in plan.list_plan_stops)):
-                    raise TypeError("Insertion preview requires standard plan and stop copies")
-                if plan.utility is not None and not math.isfinite(plan.utility):
-                    raise ValueError(f"Non-finite baseline utility for vehicle {vehicle.vid}")
-            if use_direct and self._can_insert_directly(vehicle, plan):
-                option = self._idle_insertion(vehicle, plan.copy(), trial, simulation_time, routing, requests, score)
-                if option is not None:
-                    options.append(option)
-            else:
-                remaining.append(vehicle)
-                # The fast path assumes ordinary copy and cost semantics.
-                # Use the original group search if any vehicle needs special handling.
-                if use_best_only and (
-                        type(plan) is not VehiclePlan
-                        or (plan.utility is not None and not math.isfinite(plan.utility))
-                        or any(type(stop).copy is not PlanStop.copy or stop.is_infeasible_locked()
-                               for stop in plan.list_plan_stops)):
-                    use_best_only = False
-        if remaining and use_best_only:
-            best = find_best_insertion(remaining, self.veh_plans, trial, score, routing, requests,
-                                       simulation_time, self.const_bt, self.add_bt)
-            if best is not None:
-                options.append(best)
-        elif remaining:
-            # The helper caches utility on its input, so it needs a private
-            # plan. Native PlanStop.copy() resets temporary infeasibility locks.
-            # Restore them only on this input so simple_insert skips the same
-            # pickup positions as it would on the live plan. Its candidates
-            # and subsequent AM copies keep FleetPy's normal lock behaviour.
-            plans = {}
-            for vehicle in remaining:
-                source = self.veh_plans[vehicle.vid]
-                private = source.copy()
-                for stop, duplicate in zip(source.list_plan_stops, private.list_plan_stops):
-                    if stop.is_infeasible_locked():
-                        duplicate.set_infeasible_locked(True)
-                plans[vehicle.vid] = private
-            options.extend(insert_prq_in_selected_veh_list(
-                remaining, plans, trial, score, routing, requests, simulation_time,
-                self.const_bt, self.add_bt, force_feasible_assignment=True))
-        # Service is required even if it increases cost. Both groups compete
-        # on incremental cost with the same deterministic vehicle-ID tie break.
-        return min((option for option in options if math.isfinite(option[2])),
-                   key=lambda item: (item[2], item[0]), default=None)
+        return find_insertion(self, simulation_time, trial, routing, score,
+                              preview=self._previewing, use_optimized=self._use_idle_insertion)
 
     def _commit_insertion(self, trial, vid, plan):
         """Install the final bounds in the request, both stops and the optimizer."""

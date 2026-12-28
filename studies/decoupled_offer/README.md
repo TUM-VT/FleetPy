@@ -312,6 +312,15 @@ routing engine. After updating vehicles and routing, each step passes the
 current arrivals from Demand to the broker inside the controller's synchronous
 admission callback. Empty steps still optimize existing commitments.
 
+The controller delegates both preview and post-AM insertion to
+[decoupled_insertion.py](../../src/fleetctrl/pooling/immediate/decoupled_insertion.py).
+It evaluates strictly idle vehicles directly and enumerates other candidates on
+private plans. A pickup at the end can reuse its prefix when no earlier pickup
+is feasible. Temporary locks, custom stop copies and other unsupported search
+conditions select the native fallback for the remaining vehicles.
+AM and IRS use [FleetPy's original insertion module](../../src/fleetctrl/pooling/immediate/insertion.py).
+The controller retains preview guards, the relaxation policy and plan installation.
+
 Each preview uses the original time windows and the same live fleet. The
 search evaluates private working plans and exports only the winning plan as a
 detached value. Its utility is cleared because native search may cache the
