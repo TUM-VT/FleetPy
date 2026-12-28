@@ -8,7 +8,7 @@ from pathlib import Path
 from time import perf_counter
 from uuid import uuid4
 
-from src.misc.globals import G_DIR_OUTPUT, G_OFFER_REJECTION_REASON
+from src.misc.globals import G_DIR_OUTPUT, G_OFFER_REJECTION_REASON, G_OP_REPO_M
 from src.observer.fleet_state.FleetStateObserver import batch_snapshot_id
 from .labels import generate_labels
 from .manifest import build_manifest, file_sha256
@@ -20,6 +20,7 @@ _OFFER_FIELDS = (*BATCH_KEYS, "rid_struct", "valid_offer", "rejection_reason", "
 _EVENTS = "inputs/events.jsonl.gz"
 _ENQUIRIES = "audit/enquiries.jsonl.gz"
 _DISPATCH = "audit/dispatch.jsonl.gz"
+_REPOSITIONING = "audit/repositioning.jsonl.gz"
 _OFFERS = "outcomes/offers.csv"
 _LABELS = "outcomes/labels.csv"
 
@@ -54,6 +55,8 @@ class Recorder:
         self.events = compressed(_EVENTS + ".part")
         self.enquiries = compressed(_ENQUIRIES)
         self.dispatch = compressed(_DISPATCH)
+        self.repositioning = (compressed(_REPOSITIONING)
+                              if manifest["scenario_parameters"].get(G_OP_REPO_M) else None)
         stream = stack.enter_context((directory / _OFFERS).open("x", newline="", encoding="utf-8"))
         self.offers = csv.writer(stream)
         self.offers.writerow(_OFFER_FIELDS)
@@ -95,6 +98,8 @@ class Recorder:
         self.enquiries.write(dumps(dict(key, new_request_ids=list(arrivals))) + "\n")
         self.dispatch.write(dumps(dict(key, admitted=list(result.admitted), am_assignments=result.am_assignments,
                                        insertions=result.insertions, assignments=result.assignments)) + "\n")
+        if self.repositioning is not None:
+            self.repositioning.write(dumps(dict(key, **operator.last_repositioning)) + "\n")
         prefix = tuple(key[k] for k in BATCH_KEYS)
         for rid in arrivals:
             offer, vid = quotes[rid]
@@ -117,7 +122,7 @@ class Recorder:
 def _files(directory, *, staged=False):
     names = ["manifest.json", _EVENTS, _ENQUIRIES, _DISPATCH, _OFFERS, _LABELS,
              "standard/00_config.json", "standard/2_vehicle_types.csv", "standard/final_state.csv"]
-    for name in ("standard/1_user-stats.csv", "standard/2-0_op-stats.csv"):
+    for name in ("standard/1_user-stats.csv", "standard/2-0_op-stats.csv", _REPOSITIONING):
         if (directory / name).is_file():
             names.append(name)
     files = {}

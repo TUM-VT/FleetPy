@@ -12,6 +12,49 @@ through the standard FleetPy entry point. [InsertionOffer](../../src/offer/Inser
 quotes each request independently. [DecoupledOfferBroker](../../src/broker/DecoupledOfferBroker.py)
 registers only passengers who accept their initial offer.
 
+## Optional Alonso-Mora repositioning
+
+The default scenarios keep repositioning disabled. To collect a separate 100-request
+run with interruptible repositioning, choose a fresh output directory and run
+
+```bash
+python -B studies/decoupled_offer/run_collection.py \
+    --scenario-config studies/decoupled_offer/scenarios/stage2_repo.csv \
+    --collection-id example_repo_900 \
+    --output studies/decoupled_offer/results/example_repo_900
+```
+
+[stage2_repo.csv](scenarios/stage2_repo.csv) selects `AlonsoMoraRepositioning`,
+`op_repo_timestep=900`, `op_repo_horizons=0;2700` and explicit `op_repo_lock=False`.
+The interval must be a positive integer multiple of the simulation step. The
+base class requires the horizons. This strategy counts rejected origin nodes
+since the last trigger, including repeated origins. It runs without a zone
+system, sharing rates or a demand forecast. The strategy needs Gurobi.
+
+Pass `--repo-timestep 900` to `run_manhattan_pilot.py`, `run_manhattan.py` or
+`python -m studies.decoupled_offer.manhattan.search` when preparing a new run.
+Keep separate output roots for each configuration. The native trigger runs at
+absolute multiples of the interval, after the current AM solve and recovery.
+A window from 0 to 900 seconds excludes the trigger at 900. Use the one-hour
+pilot to exercise multiple cycles. The final vehicle drain finishes active
+moves without initiating another repositioning cycle.
+
+Only initial `no_vehicle_available` rejections are forwarded. A passenger
+declining an offer and an accepted booking recovered by insertion contribute
+no rejected origin. Rejections never enter AM. Every preview retains the
+actual fleet snapshot. Preview and recovery remove an interruptible target
+from a private plan and recompute its baseline cost from the current vehicle
+position. An unselected vehicle continues moving. Installing an AM or recovery
+plan replaces the move on the selected vehicle.
+
+When enabled, collection writes `audit/repositioning.jsonl.gz` separately
+from prediction inputs. Each completed step records its trigger flag, newly
+rejected IDs, available vehicle count at a trigger, new moves, interrupted
+moves and current targets. Use `2-0_op-stats.csv` for actual distance and
+duration of `reposition` legs and completed `repositioning_target` markers.
+Include the final drain when reconciling all moves. An empty zone statistics
+file is expected without zones.
+
 ## Run the Stage 2 example
 
 Run from the repository root in the FleetPy environment with a working Gurobi

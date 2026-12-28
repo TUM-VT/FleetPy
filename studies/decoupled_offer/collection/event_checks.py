@@ -3,7 +3,7 @@
 from dataclasses import fields
 import math
 
-from src.misc.globals import G_PRQS_ACC_OFFER, G_PRQS_IN_VEH, G_PRQS_LOCKED, VRL_STATES
+from src.misc.globals import G_PLANSTOP_STATES, G_PRQS_ACC_OFFER, G_PRQS_IN_VEH, G_PRQS_LOCKED, VRL_STATES
 from src.observer.fleet_state.FleetState import (
     FleetState, PlanRequestState, PlanStopState, VehiclePlanState, VehicleRequestState,
     VehicleRouteLegState, VehicleState,
@@ -84,7 +84,8 @@ def _activity(vehicle, stops, sim_time, counts):
     if status != (legs[0]["status"] if legs else VRL_STATES.IDLE.value):
         raise ValueError("Current status differs from the first route leg")
     if status not in _BOARDING:
-        if remaining is not None and status in (VRL_STATES.IDLE.value, VRL_STATES.ROUTE.value):
+        if remaining is not None and status in (VRL_STATES.IDLE.value, VRL_STATES.ROUTE.value,
+                                               VRL_STATES.REPOSITION.value):
             raise ValueError("Idle or driving vehicle has remaining stationary time")
         return False
     # Boarding begins before this snapshot. Both the passengers arriving at
@@ -160,6 +161,40 @@ def _travel(vehicle, stops, sim_time, tt, factor, edges, counts):
         previous = stop["planned_departure_time"]
 
 
+def _repo_target(vehicle, stops, index, leg_index, sim_time, size):
+    """Match the zero-duration marker to its approach and plan stop."""
+    legs = vehicle["assigned_route"]
+    leg = legs[leg_index]
+    if index >= len(stops):
+        raise ValueError("Missing plan stop for repositioning target")
+    stop = stops[index]
+    pos = leg["destination_pos"]
+    arrival = stop["planned_arrival_time"]
+    if not leg["locked"] and (vehicle["pax"] or len(stops) != 1 or len(legs) != leg_index + 1 or leg_index > 1):
+        raise ValueError("An unlocked repositioning target requires an empty vehicle with a single task")
+    if (_position(pos, size) or leg["duration"] != 0 or stop["direct_duration"] not in (None, 0)
+            or leg["locked"] != stop["locked"] or leg["started"] != (leg_index == 0)
+            or not math.isfinite(arrival) or arrival < sim_time - _EPS
+            or not math.isfinite(stop["planned_departure_time"]) or abs(stop["planned_departure_time"] - arrival) > _EPS):
+        raise ValueError(f"Invalid repositioning target at stop {index}")
+    if leg_index == 0:
+        # A drive ending exactly on the batch boundary starts the marker,
+        # but the next vehicle update consumes it. Only locked stops get started_at.
+        if (vehicle["pos"] != pos or vehicle["cl_remaining_time"] != 0
+                or abs(vehicle["cl_start_time"] - sim_time) > _EPS or abs(arrival - sim_time) > _EPS
+                or stop["started_at"] != (vehicle["cl_start_time"] if leg["locked"] else None)):
+            raise ValueError("Inconsistent arrival at repositioning target")
+    else:
+        if stop["started_at"] is not None:
+            raise ValueError("A future repositioning target has already started")
+        previous = legs[leg_index - 1]
+        if previous["status"] == VRL_STATES.REPOSITION.value:
+            if previous["locked"] != leg["locked"]:
+                raise ValueError("Inconsistent repositioning lock")
+        elif previous["status"] not in _BOARDING or previous["destination_pos"] != pos:
+            raise ValueError("Missing drive to repositioning target")
+
+
 def _vehicle(vehicle, plan, active, sim_time, size, counts):
     _schema(vehicle, VehicleState)
     _schema(plan, VehiclePlanState)
@@ -181,9 +216,12 @@ def _vehicle(vehicle, plan, active, sim_time, size, counts):
     legs = vehicle["assigned_route"]
     for i, leg in enumerate(legs):
         _schema(leg, VehicleRouteLegState)
-        if leg["status"] == VRL_STATES.ROUTE.value and (
-                i + 1 == len(legs) or leg["destination_pos"] != legs[i + 1]["destination_pos"]):
-            raise ValueError(f"Incorrect route destination at leg {i}")
+        status = leg["status"]
+        if status in (VRL_STATES.ROUTE.value, VRL_STATES.REPOSITION.value):
+            if i + 1 == len(legs) or leg["destination_pos"] != legs[i + 1]["destination_pos"]:
+                raise ValueError(f"Incorrect route destination at leg {i}")
+            if (status == VRL_STATES.REPOSITION.value) != (legs[i + 1]["status"] == VRL_STATES.REPO_TARGET.value):
+                raise ValueError(f"Incorrect repositioning approach at leg {i}")
         groups = leg["rq_dict"]
         if not groups.keys() <= {1, -1}:
             raise ValueError("Invalid route passenger direction")
@@ -191,7 +229,10 @@ def _vehicle(vehicle, plan, active, sim_time, size, counts):
             if leg["status"] not in _BOARDING:
                 raise ValueError("Passenger activity on a non-boarding leg")
             visits.append((leg["destination_pos"], _passengers(groups.get(1, []), active),
-                           _passengers(groups.get(-1, []), active)))
+                           _passengers(groups.get(-1, []), active), False))
+        elif status == VRL_STATES.REPO_TARGET.value:
+            _repo_target(vehicle, stops, len(visits), i, sim_time, size)
+            visits.append((leg["destination_pos"], [], [], True))
     if len(visits) != len(stops):
         raise ValueError("Route and plan stop counts differ")
     effective = raw - set(visits[0][2]) if activity else raw
@@ -206,12 +247,13 @@ def _vehicle(vehicle, plan, active, sim_time, size, counts):
         raise ValueError("Invalid initial occupancy")
     seen = set(before)
     previous = None
-    for i, (stop, (pos, entering, leaving)) in enumerate(zip(stops, visits)):
+    for i, (stop, (pos, entering, leaving, repo)) in enumerate(zip(stops, visits)):
         _schema(stop, PlanStopState)
         arrows = stop["boarding_dict"]
         if (not arrows.keys() <= {1, -1} or stop["pos"] != pos
                 or entering != arrows.get(1, []) or leaving != arrows.get(-1, [])
-                or (stop["started_at"] is not None) != (activity and i == 0)
+                or (stop["state"] == G_PLANSTOP_STATES.REPO_TARGET.value) != repo
+                or (not repo and (stop["started_at"] is not None) != (activity and i == 0))
                 or (previous is not None and stop["planned_arrival_time"] < previous - _EPS)):
             raise ValueError(f"Route and plan disagree at stop {i}")
         _stop(stop, plan, active, entering, leaving)

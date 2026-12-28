@@ -19,6 +19,7 @@ def find_insertion(fleetctrl, simulation_time, trial, routing_engine, score, *, 
     use_direct = use_optimized and type(trial) is PlanRequest
     use_best_only = use_direct
     plans = fleetctrl.veh_plans
+    cancel_repo = fleetctrl.repo is not None
     options, remaining = [], []
 
     # Recheck after each commit. An idle car can already have a new passenger.
@@ -48,11 +49,14 @@ def find_insertion(fleetctrl, simulation_time, trial, routing_engine, score, *, 
 
     if remaining and use_best_only:
         best = find_best_insertion(remaining, plans, trial, score, routing_engine, requests,
-                                   simulation_time, fleetctrl.const_bt, fleetctrl.add_bt)
+                                   simulation_time, fleetctrl.const_bt, fleetctrl.add_bt, cancel_repo=cancel_repo)
         if best is not None:
             options.append(best)
     elif remaining:
         private = {v.vid: _fallback_plan(plans[v.vid]) for v in remaining}
+        if cancel_repo:
+            for vehicle in remaining:
+                _remove_reposition_targets(private[vehicle.vid], vehicle, simulation_time, routing_engine)
         options.extend(insert_prq_in_selected_veh_list(
             remaining, private, trial, score, routing_engine, requests, simulation_time,
             fleetctrl.const_bt, fleetctrl.add_bt, force_feasible_assignment=True))
@@ -60,6 +64,27 @@ def find_insertion(fleetctrl, simulation_time, trial, routing_engine, score, *, 
     # Positive increments are valid. Use the same tie-break across both groups.
     return min((option for option in options if math.isfinite(option[2])),
                key=lambda item: (item[2], item[0]), default=None)
+
+
+def _remove_reposition_targets(work, vehicle, sim_time, routing_engine):
+    """Drop interruptible empty moves only on the private insertion plan.
+
+    An unused vehicle continues repositioning. A selected vehicle starts its
+    passenger trip from its current position, as in AM bundle construction.
+    """
+    stops = work.list_plan_stops
+    count = len(stops)
+    for i in range(count - 1, -1, -1):
+        stop = stops[i]
+        if (stop.get_state() == G_PLANSTOP_STATES.REPO_TARGET and stop.is_empty()
+                and not stop.is_locked() and not stop.is_locked_end() and not stop.is_infeasible_locked()
+                and not stop.is_fixed_stop() and not stop.get_change_nr_parcels()
+                and stop.get_charging_task_id() is None):
+            stops.pop(i)
+    if len(stops) != count:
+        # Never credit a passenger trip with the cost of the abandoned move.
+        work.set_utility(None)
+        work.update_tt_and_check_plan(vehicle, sim_time, routing_engine, keep_feasible=True)
 
 
 def _fallback_plan(source):
@@ -105,11 +130,14 @@ def _idle_insertion(vehicle, plan, trial, simulation_time, routing_engine, reque
     return vehicle.vid, plan, score(simulation_time, vehicle, plan, requests, routing_engine) - baseline
 
 
-def find_best_insertion(vehicles, plans, prq, score, routing_engine, rq_dict, sim_time, const_bt, add_bt):
+def find_best_insertion(vehicles, plans, prq, score, routing_engine, rq_dict, sim_time, const_bt, add_bt,
+                        *, cancel_repo=False):
     """Score each temporary candidate before resuming the generator."""
     best = None
     for vehicle in vehicles:
         work = plans[vehicle.vid].copy()
+        if cancel_repo:
+            _remove_reposition_targets(work, vehicle, sim_time, routing_engine)
         baseline = work.get_utility()
         if baseline is None:
             baseline = score(sim_time, vehicle, work, rq_dict, routing_engine)

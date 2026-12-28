@@ -106,6 +106,9 @@ class DecoupledOfferBroker(BrokerBasic):
                 op.register_accepted_request(rq, sim_time)
                 accepted.append(rid)
             else:
+                if (choice is None and offers[rid].get(G_OFFER_REJECTION_REASON)
+                        == REJECTION_REASON.NO_VEHICLE_AVAILABLE.display_name):
+                    op.register_initial_rejection(rid, sim_time)
                 self.demand.finish_unbooked(rid, sim_time, choice)
 
         if self.demand.undecided_rq or self.demand.waiting_rq.keys() != waiting.union(accepted):

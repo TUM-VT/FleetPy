@@ -24,7 +24,7 @@ from src.misc.globals import (
     G_NR_OPERATORS, G_OP_CONSTRAINT_RELAXATION, G_OP_LOCK_VID, G_OP_LOCK_VID_TIME,
     G_OP_MAX_DTF, G_OP_MAX_WT, G_OP_MAX_WT_2, G_OP_OFF_TW, G_OP_VR_CTRL_F, G_PRQS_ACC_OFFER,
     G_RA_REOPT_TS, G_RA_RP_BATCH_OPT, G_SIM_START_TIME, G_SIM_TIME_STEP, G_SLAVE_CPU,
-    G_VERIFY_FLEET_STATE_CONSISTENCY,
+    G_PLANSTOP_STATES, G_VERIFY_FLEET_STATE_CONSISTENCY, VRL_STATES,
 )
 from src.observer.batch.BatchResult import BatchResult, InsertionResult
 from src.observer.fleet_state import validation as fleet_validation
@@ -79,6 +79,9 @@ class BatchAssignmentWithInsertionFleetControl(RidePoolingBatchOptimizationFleet
         self._booking_thread = None
         self._last_trigger = None
         self._request_limits = {}
+        self._unserved_trials = {}
+        self._rejections = []
+        self.last_repositioning = None
         self.last_batch = None
         self.last_fleet_check = None
 
@@ -114,16 +117,23 @@ class BatchAssignmentWithInsertionFleetControl(RidePoolingBatchOptimizationFleet
             raise RuntimeError(f"Duplicate or out-of-order time trigger at {simulation_time}")
         self._last_trigger = simulation_time
         self._admission_callback = admit_new_requests
+        self.last_repositioning = None
         self.last_batch = None
         self.last_fleet_check = None
         try:
             # The base trigger handles network updates and reservation releases
             # before our batch hook, then runs tasks such as repositioning afterwards.
+            if self.repo is not None:
+                previous = self._repositioning_targets()
             super().time_trigger(simulation_time)
+            if self.repo is not None:
+                self._record_repositioning(simulation_time, previous)
         finally:
             # Discard the callback and temporary limits even if this batch fails.
             self._admission_callback = None
             self._request_limits.clear()
+            self._unserved_trials.clear()
+            self._rejections.clear()
 
     def _check_preview_context(self, sim_time, snapshot_id):
         if self._preview_context != (sim_time, snapshot_id, get_ident()) or self._previewing or self.new_requests:
@@ -161,6 +171,9 @@ class BatchAssignmentWithInsertionFleetControl(RidePoolingBatchOptimizationFleet
                 raise ValueError("Insertion preview requires the original distance_and_user_times_with_walk objective")
             candidate = self._find_insertion(sim_time, trial_prq)
             if candidate is None:
+                if self.repo is not None:
+                    # Only the broker can confirm a published no-vehicle rejection.
+                    self._unserved_trials[rid] = trial_prq
                 return None
             vid, plan, delta = candidate
             if (vid not in self.veh_plans or plan.vid != vid or not math.isfinite(delta)
@@ -182,6 +195,15 @@ class BatchAssignmentWithInsertionFleetControl(RidePoolingBatchOptimizationFleet
         self._check_preview_context(sim_time, snapshot_id)
         self._preview_context = None
         self._booking_thread = get_ident()
+
+    def register_initial_rejection(self, rid, sim_time):
+        """Stage a confirmed no-vehicle rejection without admitting the trial to AM."""
+        if self.repo is None:
+            return
+        if (self._booking_thread != get_ident() or sim_time != self.sim_time
+                or rid not in self._unserved_trials or rid in self.rq_dict):
+            raise RuntimeError(f"Unexpected initial rejection of {rid} at {sim_time}")
+        self._rejections.append(self._unserved_trials.pop(rid))
 
     def register_accepted_request(self, rq, sim_time):
         """Commit to service while leaving the new request unassigned for AM."""
@@ -308,6 +330,54 @@ class BatchAssignmentWithInsertionFleetControl(RidePoolingBatchOptimizationFleet
             raise RuntimeError(f"Unfinished batch at {simulation_time}: {assigned}")
         result.assignments = assigned
         self.last_batch, self.last_fleet_check = result, fleet_check
+        # The base postlude consumes this period's rejections after dispatch.
+        for trial in self._rejections:
+            self.repo.register_rejected_customer(trial, simulation_time)
+
+    def _repositioning_targets(self):
+        """Read actual routing targets and optionally check their executable legs."""
+        targets = {}
+        for vehicle in self.sim_vehicles:
+            vid = vehicle.vid
+            plan = self.veh_plans[vid]
+            stops = plan.list_plan_stops
+            if len(stops) == 1 and stops[0].get_state() == G_PLANSTOP_STATES.REPO_TARGET:
+                targets[vid] = stops[0].get_pos()
+            if not self.verify_fleet_state_consistency:
+                continue
+            route = vehicle.assigned_route
+            if vid not in targets:
+                if (any(s.get_state() == G_PLANSTOP_STATES.REPO_TARGET for s in stops)
+                        or any(leg.status in (VRL_STATES.REPOSITION, VRL_STATES.REPO_TARGET) for leg in route)):
+                    raise RuntimeError(f"Unexpected repositioning stop or leg on vehicle {vid}")
+                continue
+            stop = stops[0]
+            target = targets[vid]
+            if (vehicle.pax or plan.pax_info or not stop.is_empty() or stop.is_locked() or stop.is_locked_end()
+                    or self.RPBO_Module.current_assignments.get(vid) is not None
+                    or [leg.status for leg in route] not in ([VRL_STATES.REPOSITION, VRL_STATES.REPO_TARGET],
+                                                             [VRL_STATES.REPO_TARGET])
+                    or (len(route) == 1 and vehicle.pos != target)
+                    or any(leg.locked or leg.destination_pos != target or any(leg.rq_dict.values()) for leg in route)):
+                raise RuntimeError(f"Invalid repositioning plan for vehicle {vid}")
+        return targets
+
+    def _record_repositioning(self, sim_time, previous):
+        """Keep post-dispatch moves separate from the pre-choice fleet snapshot."""
+        current = self._repositioning_targets()
+        triggered = sim_time % self.repo_time_step == 0
+        started = {v: pos for v, pos in current.items() if v not in previous}
+        interrupted = {v: pos for v, pos in previous.items() if v not in current}
+        if self.verify_fleet_state_consistency:
+            if (started and not triggered or any(current[v] != previous[v] for v in current.keys() & previous.keys())
+                    or any(not self.veh_plans[v].pax_info for v in interrupted)
+                    or self.rid_to_assigned_vid != self.last_batch.assignments):
+                raise RuntimeError(f"Repositioning and passenger plans disagree at {sim_time}")
+        self.last_repositioning = dict(
+            triggered=triggered, rejected=[p.get_rid_struct() for p in self._rejections],
+            started=started, interrupted=interrupted, active=current,
+            available=(len(started) + sum(not p.list_plan_stops for p in self.veh_plans.values())
+                       if triggered else None))
 
     def _insertion_trials(self, prq: PlanRequest):
         """Widen only the queue head's limits, skipping equivalent searches."""

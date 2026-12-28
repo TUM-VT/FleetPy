@@ -206,7 +206,7 @@ def run(args, display):
           solver=gurobipy.gurobi.version(), workers=workers, start_method="spawn",
           commit=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
           sources={str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files}))
-    cases = prepare(args.ml_root, root, args.smoke, args.stress)
+    cases = prepare(args.ml_root, root, args.smoke, args.stress, repo_timestep=args.repo_timestep)
     completed = reuse_completed(args.reuse_from, root, cases) if args.reuse_from else {}
     if args.check:
         display(f"预检完成   {len(cases)} 个场景   合计 {sum(c['requests'] for c in cases):,} 条场景请求")
@@ -215,7 +215,7 @@ def run(args, display):
         # Exercise the actual solver and output contracts before dispatching full days.
         test = root / "smoke"
         test.mkdir()
-        small = prepare(args.ml_root, test, True)
+        small = prepare(args.ml_root, test, True, repo_timestep=args.repo_timestep)
         outcome = run_grid(test, small, workers, display, "曼哈顿启动自检")
         if outcome.get("error") or outcome.get("review"):
             display("启动自检未通过，未开始全天仿真。详见 smoke/REPORT.md")
@@ -235,6 +235,7 @@ def main():
     mode.add_argument("--check", action="store_true", help="Validate the full design without solving")
     mode.add_argument("--smoke", action="store_true", help="Run the first 15 minutes of the first comparison day")
     mode.add_argument("--stress", action="store_true", help="Use three small fleets for a separate 15-minute probe")
+    parser.add_argument("--repo-timestep", type=int, help="Enable interruptible AlonsoMoraRepositioning every N seconds")
     args = parser.parse_args()
     if args.workers < 1:
         parser.error("--workers must be positive")

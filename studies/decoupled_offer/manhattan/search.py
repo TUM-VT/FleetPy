@@ -97,7 +97,7 @@ def _publish(output, files):
         staging.rename(output)
 
 
-def prepare(output, *, end=DAY, limit=None, data=inputs.ROOT / "data", grid=GRID):
+def prepare(output, *, end=DAY, limit=None, data=inputs.ROOT / "data", grid=GRID, repo_timestep=None):
     """Return jobs ordered by sample, waiting limit and detour. Balance limited runs across tiers."""
     if type(end) is not int or not 0 < end <= DAY or end % 30:
         raise ValueError("end must be a positive multiple of 30 up to 86400")
@@ -125,8 +125,11 @@ def prepare(output, *, end=DAY, limit=None, data=inputs.ROOT / "data", grid=GRID
                    for d in [row for row in designs if row["sample"] == sample][:n + (i < extra)]]
 
     jobs, files = [], {}
+    collection = f"manhattan_multiscale_{end}"
+    if repo_timestep is not None:
+        collection += f"_repo_{repo_timestep}"
     for design in designs:
-        params = inputs._parameters(stage, design, end)
+        params = inputs._parameters(stage, design, end, repo_timestep=repo_timestep)
         params.update({G.G_OBSERVE_REQUESTS: True, G.G_SKIP_OUTPUT: 0}, show_progress_bar=False)
         arrivals = counts[design["rq_file"]][:end // 30]
         case = dict(design, params=params, network_dir=str(network), demand_dir=str(demand),
@@ -135,7 +138,7 @@ def prepare(output, *, end=DAY, limit=None, data=inputs.ROOT / "data", grid=GRID
         filename = f"cases/{design['name']}.json"
         files[filename] = _encode(case)
         jobs.append(dict(scenario_name=design["name"], case=str(output / filename),
-                         collection_id=f"manhattan_multiscale_{end}", case_sha256=sha256(files[filename]).hexdigest(),
+                         collection_id=collection, case_sha256=sha256(files[filename]).hexdigest(),
                          demand_date=design["date"], sample_pct=design["sample"], fleet=design["fleet"],
                          fleet_at_10pct=design["fleet_at_10pct"], policy_id=design["policy_id"],
                          design_id=design["design_id"], wait=design["wait"], detour=design["detour"],
@@ -151,8 +154,9 @@ def main(argv=None):
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--end", type=int, default=DAY, help="Exclusive arrival cutoff in seconds")
     parser.add_argument("--limit", type=int, help="Select balanced prefixes across the three sample sizes")
+    parser.add_argument("--repo-timestep", type=int, help="Enable interruptible AlonsoMoraRepositioning every N seconds")
     args = parser.parse_args(argv)
-    jobs = prepare(args.output, end=args.end, limit=args.limit)
+    jobs = prepare(args.output, end=args.end, limit=args.limit, repo_timestep=args.repo_timestep)
     print(json.dumps(dict(output=str(args.output.resolve()), scenarios=len(jobs),
                           expected_requests=sum(job["expected_requests"] for job in jobs))))
 

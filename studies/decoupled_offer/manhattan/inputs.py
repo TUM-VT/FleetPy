@@ -145,7 +145,7 @@ def _demand(path, end, node_count):
                 requests=sum(counts), counts=counts)
 
 
-def _parameters(stage, design, end):
+def _parameters(stage, design, end, *, repo_timestep=None):
     # The stage configuration owns the control path. Do not copy repositioning,
     # ML collectors, zone definitions or dynamics from the source scenarios.
     params = dict(stage)
@@ -161,10 +161,15 @@ def _parameters(stage, design, end):
                   op_base_fare=0, op_time_fare=0, op_distance_fare=0, op_min_standard_fare=100,
                   verify_fleet_state_consistency=True, op_constraint_relaxation={"waiting": "unlimited"},
                   op_vr_control_func_dict=dict(func_key="distance_and_user_times_with_walk", vot=0.45833))
+    if repo_timestep is not None:
+        if type(repo_timestep) is not int or repo_timestep <= 0 or repo_timestep % params[G.G_SIM_TIME_STEP]:
+            raise ValueError("Repositioning interval must be a positive multiple of the Manhattan step")
+        params.update({G.G_OP_REPO_M: "AlonsoMoraRepositioning", G.G_OP_REPO_TS: repo_timestep,
+                       G.G_OP_REPO_TH_DEF: [0, 2700], G.G_OP_REPO_LOCK: False})
     return params
 
 
-def prepare(ml_root: Path, output: Path, smoke: bool, stress=False) -> list[dict]:
+def prepare(ml_root: Path, output: Path, smoke: bool, stress=False, *, repo_timestep=None) -> list[dict]:
     """Preflight shared files once and save the complete effective configuration of each run."""
     ml_root = ml_root.resolve(strict=True)
     scenarios = ml_root / "studies" / ML_STUDY / "scenarios"
@@ -199,7 +204,7 @@ def prepare(ml_root: Path, output: Path, smoke: bool, stress=False) -> list[dict
         original = source["params"] if source else {}
         if not source:
             design["source"] = None
-        params = _parameters(stage, design, end)
+        params = _parameters(stage, design, end, repo_timestep=repo_timestep)
         differences[name] = ({k: dict(original=original.get(k), stage2=params.get(k))
                               for k in sorted(original.keys() | params.keys()) if original.get(k) != params.get(k)}
                              if source else None)

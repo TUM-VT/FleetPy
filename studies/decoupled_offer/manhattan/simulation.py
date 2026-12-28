@@ -236,6 +236,9 @@ class Trace:
                           am_new=[r for r in batch.admitted if r in am], insertions=inserted,
                           retries=sum(i.retried_without_wait for i in batch.insertions),
                           reassigned=changes, assigned=len(final), active=len(self.ctrl.rq_dict))
+        repositioning = getattr(self.ctrl, "last_repositioning", None)
+        if repositioning is not None:
+            self.batch["repositioning"] = repositioning
         _write(self.batches, self.batch)
         self.previous, self.bounds = dict(final), current
         self.step_count += 1

@@ -5,7 +5,8 @@ import numpy as np
 from src.BatchOfferSimulation import BatchOfferSimulation
 from src.misc.globals import (
     G_BROKER_TYPE, G_NW_DYNAMIC_F, G_OBSERVE_REQUESTS, G_OP_DYN_FS_M, G_OP_DYN_P_M, G_OP_MODULE, G_OP_OFFER_MODULE,
-    G_OP_REPO_M, G_OP_VR_CTRL_F, G_PA_RQ_FILE, G_PT_OPERATOR_TYPE, G_RA_OP_NW_DYN_F,
+    G_OP_REPO_LOCK, G_OP_REPO_M, G_OP_REPO_SR_F, G_OP_REPO_TH_DEF, G_OP_REPO_TS, G_OP_VR_CTRL_F,
+    G_PA_RQ_FILE, G_PT_OPERATOR_TYPE, G_RA_OP_NW_DYN_F, G_RA_OP_ZONE_SYSTEM, G_ZONE_SYSTEM_NAME,
     G_RA_REOPT_TS, G_RA_RES_MOD, G_RA_RP_BATCH_OPT, G_RQ_TYP1, G_SLAVE_CPU,
 )
 from src.misc.init_modules import load_broker_module, load_offer_module
@@ -67,9 +68,25 @@ class DecoupledOfferSimulation(BatchOfferSimulation):
             raise ValueError("DecoupledOfferSimulation currently supports immediate BasicRequest trips only")
         if scenario_parameters.get(G_NW_DYNAMIC_F) or attrs.get(G_RA_OP_NW_DYN_F):
             raise ValueError("Independent insertion currently requires static travel times")
-        for key in (G_OP_DYN_P_M, G_OP_REPO_M, G_OP_DYN_FS_M):
+        for key in (G_OP_DYN_P_M, G_OP_DYN_FS_M):
             if attrs.get(key):
                 raise ValueError(f"Disable {key} for static initial offers and batch assignment")
+
+        if attrs.get(G_OP_REPO_M) is not None:
+            if attrs[G_OP_REPO_M] != "AlonsoMoraRepositioning":
+                raise ValueError("Decoupled offers only support AlonsoMoraRepositioning")
+            interval = attrs.get(G_OP_REPO_TS)
+            if type(interval) is not int or interval <= 0 or interval % self.time_step:
+                raise ValueError(f"{G_OP_REPO_TS} must be a positive multiple of the simulation step")
+            if attrs.get(G_OP_REPO_LOCK) is not False:
+                raise ValueError(f"Interruptible repositioning requires explicit {G_OP_REPO_LOCK}=False")
+            horizons = attrs.get(G_OP_REPO_TH_DEF)
+            if (not isinstance(horizons, (list, tuple)) or len(horizons) != 2
+                    or any(type(t) is not int for t in horizons) or not 0 <= horizons[0] < horizons[1]):
+                raise ValueError(f"{G_OP_REPO_TH_DEF} must contain two increasing non-negative integer times")
+            # A zone system would add an operating-area check only after the passenger booked.
+            if scenario_parameters.get(G_ZONE_SYSTEM_NAME) or attrs.get(G_RA_OP_ZONE_SYSTEM) or attrs.get(G_OP_REPO_SR_F):
+                raise ValueError("Decoupled repositioning uses rejection nodes without zones or sharing rates")
 
     def _load_broker_module(self):
         """Bind the strategy to the same operator and router used for assignment."""

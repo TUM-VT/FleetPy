@@ -19,14 +19,14 @@ from studies.decoupled_offer.manhattan import inputs
 from studies.decoupled_offer.manhattan.simulation import ManhattanSimulation
 
 
-def make_case(data_root, end):
+def make_case(data_root, end, *, repo_timestep=None):
     """Use the F_11 settings and a half-open arrival window."""
     network = (data_root / "networks" / inputs.NETWORK).resolve(strict=True)
     demand = (data_root / "demand" / inputs.DEMAND / "matched" / inputs.NETWORK).resolve(strict=True)
     stage, = ScenarioConfig(str(inputs.STAGE / "stage2.csv"))
     stage = ConstantConfig(str(inputs.STAGE / "constant_config_stage2.csv")) + stage
     design = dict(name="F_11", date="2018-11-11", sample=50, fleet=750, wait=720, detour=60)
-    params = inputs._parameters(stage, design, end)
+    params = inputs._parameters(stage, design, end, repo_timestep=repo_timestep)
     net = inputs._network(network)
     rows = inputs._demand(demand / params["rq_file"], end, net["nodes"])
     return dict(design, params=params, network_dir=str(network), demand_dir=str(demand),
@@ -100,8 +100,9 @@ def main():
     parser.add_argument("--end", type=int, choices=(3600, 86400), required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--collect", action="store_true")
+    parser.add_argument("--repo-timestep", type=int, help="Enable interruptible AlonsoMoraRepositioning every N seconds")
     args = parser.parse_args()
-    run(make_case(args.data, args.end), args.output.resolve(), args.collect)
+    run(make_case(args.data, args.end, repo_timestep=args.repo_timestep), args.output.resolve(), args.collect)
 
 
 if __name__ == "__main__":
