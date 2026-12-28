@@ -101,14 +101,26 @@ def prepare(output, *, end=DAY, limit=None, data=inputs.ROOT / "data", grid=GRID
     """Return jobs ordered by sample, waiting limit and detour. Balance limited runs across tiers."""
     if type(end) is not int or not 0 < end <= DAY or end % 30:
         raise ValueError("end must be a positive multiple of 30 up to 86400")
-    designs = _grid(Path(grid))
+    designs = all_designs = _grid(Path(grid))
     if limit is not None and (type(limit) is not int or not 0 < limit <= len(designs)):
         raise ValueError(f"limit must be between 1 and {len(designs)}")
+    if limit is not None:
+        # Keep the same policy/date prefixes at each scale, with any remainder on the smaller tiers.
+        n, extra = divmod(limit, len(SAMPLES))
+        designs = [d for i, sample in enumerate(SAMPLES)
+                   for d in [row for row in designs if row["sample"] == sample][:n + (i < extra)]]
+
+    return _prepare_designs(output, designs, end=end, data=data, repo_timestep=repo_timestep,
+                            demand_designs=all_designs)
+
+
+def _prepare_designs(output, designs, *, end, data, repo_timestep, demand_designs=None):
+    """Prepare a validated subset while retaining the full search's demand checks."""
     output = Path(output).resolve()
     network = (Path(data) / "networks" / inputs.NETWORK).resolve(strict=True)
     demand = (Path(data) / "demand" / inputs.DEMAND / "matched" / inputs.NETWORK).resolve(strict=True)
     net = inputs._network(network)
-    counts = _check_demand(designs, demand, net["nodes"])
+    counts = _check_demand(demand_designs or designs, demand, net["nodes"])
     network_files = {name: inputs._fingerprint(network / "base" / name)["sha256"]
                      for name in ("crs.info", "nodes.csv", "edges.csv", *net["tables"])}
     vehicle = inputs.ROOT / "data/vehicles/default_vehtype.csv"
@@ -118,12 +130,6 @@ def prepare(output, *, end=DAY, limit=None, data=inputs.ROOT / "data", grid=GRID
     vehicle_sha256 = inputs._fingerprint(vehicle)["sha256"]
     stage, = ScenarioConfig(str(inputs.STAGE / "stage2.csv"))
     stage = ConstantConfig(str(inputs.STAGE / "constant_config_stage2.csv")) + stage
-    if limit is not None:
-        # Keep the same policy/date prefixes at each scale, with any remainder on the smaller tiers.
-        n, extra = divmod(limit, len(SAMPLES))
-        designs = [d for i, sample in enumerate(SAMPLES)
-                   for d in [row for row in designs if row["sample"] == sample][:n + (i < extra)]]
-
     jobs, files = [], {}
     collection = f"manhattan_multiscale_{end}"
     if repo_timestep is not None:

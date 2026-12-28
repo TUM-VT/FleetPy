@@ -84,3 +84,37 @@ cat "$out/REPORT.md"
 [离线分析](analysis.py)与[服务核对](service.py)从需求、初报、逐批和车辆文件重建服务。比较实际等待、乘车时间与原首报，误差方向为实际减首报。等待起点为对齐后的请求时刻。按最终承诺另算超限，单列补插后超过原等待窗口的数量。容量核对采用到站和离站时的人数。原生评价使用正式窗口，逐单核对包含尾程实际送达。
 
 配对按请求 ID、对齐时刻和两个 OD 节点匹配。同规模对照要求初始车队文件一致，同需求对照要求请求集合相同。需求比例变化时仅就交集计算获得或失去服务的数量。等待和乘车时长差仅使用双方均送达的请求。结果用于排查业务流程，保留原始异常并先讨论原因。
+
+## Manhattan repositioning phase one
+
+Only the first phase is scheduled. The source grid remains unchanged. Select three
+daily demand samples (10%, 20%, 50%) on 12, 15 and 17 November 2018. Use all nine
+fleet sizes at each scale. Compare the joint constraints of 480 s and 40% with
+600 s and 80%. All 162 designs by date use interruptible AlonsoMoraRepositioning
+at 900 s intervals. The six controls turn it off using the same build and inputs.
+
+- On 12 November, keep 480 s and 40% with 160, 320 and 800 vehicles for the three scales.
+- For all three dates, use the 20% sample with 380 vehicles, 600 s and 80%.
+
+Run from the repository root with a new absolute BASE directory. Use the installed
+fleetpy-scenario-batch script directory as S and the project Python as P.
+
+```bash
+"$P" -B -m studies.decoupled_offer.manhattan.repo_phase1 "$BASE/prepared"
+RUN="$BASE/mh168"
+"$P" -B "$S/batch.py" prepare "$RUN" --host ubuntu --repo "$PWD" --workers 30 --max-workers 30 \
+  --jobs "$BASE/prepared/jobs.jsonl" --adapter studies/decoupled_offer/manhattan/repo_adapter.py
+"$P" -B "$RUN/batch.py" start "$RUN"
+"$P" -B "$RUN/batch.py" wait "$RUN" &&
+  "$P" -B -m studies.decoupled_offer.manhattan.repo_summary "$BASE"
+```
+
+The phase-one jobs are in the top-level prepared/jobs.jsonl. Use separate output
+roots for smoke checks. summary/daily.csv, pairs.csv, designs.csv and REPORT.md are
+published together after verification. Paired phase timings include nested calls.
+Compare ON minus OFF within a pair. Only these twelve runs have phase profiling.
+Step timings include collection. AM solver timeouts exclude tree construction limits.
+Use per-day service and utilization to form a frontier within each scale, with no
+external targets. Inspect passenger time, offer errors, cost and stability across
+dates before narrowing the next phase. The two policies vary both limits together.
+No second phase is triggered automatically.
