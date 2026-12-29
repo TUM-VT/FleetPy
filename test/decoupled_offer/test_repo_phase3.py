@@ -20,3 +20,28 @@ class CrossScaleTest(unittest.TestCase):
     def test_duplicate_jobs(self):
         with self.assertRaisesRegex(ValueError, "12 unique"):
             phase.check_cases([dict(scenario_name=phase.selected()[0]["name"])] * 12, [])
+
+    def test_matched_effects(self):
+        import pandas as pd
+        from studies.decoupled_offer.manhattan import repo_phase3_analysis as analysis
+
+        def row(detour):
+            return dict(dict.fromkeys(analysis.prior.CHANGES, 0), sample_pct=10, fleet=175, wait=600,
+                        detour=detour, completed=2, design_id=str(detour), demand_date="2018-11-12",
+                        initial_sha256="same", rq_file_sha256="same")
+
+        def passengers(values):
+            f = pd.DataFrame({k: values for k in analysis.prior.MEASURES})
+            for k in analysis.prior.IDENTITY:
+                f[k] = [1, 2, 3]
+            f["served"] = f.wait_s.notna()
+            return f
+
+        old, new = row(80), row(60)
+        x, y = passengers([40., None, 10.]), passengers([25., 70., None])
+        p = analysis.paired(old, new, x, y)
+        self.assertEqual((p["matched"], p["gained"], p["lost"], p["matched_ride_s"]), (1, 1, 1, -15.))
+        with self.assertRaisesRegex(ValueError, "policy pair"):
+            analysis.paired(old, dict(new, initial_sha256="changed"), x, y)
+        with self.assertRaisesRegex(ValueError, "identities"):
+            analysis.paired(old, new, x, y.assign(time=[1, 2, 5]))

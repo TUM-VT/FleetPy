@@ -147,3 +147,33 @@ is relative to this 12-design panel only. The policy label uses minutes and
 percent, while the wait input is in seconds. Daily timing includes output and
 verification. Worker count and the original OFF/ON profiling flag differ across
 runs, so timing changes are descriptive. No cross-scale jobs are generated.
+
+## Manhattan cross-scale detour comparison (phase three)
+
+Use FIRST and SECOND above and an unused absolute directory THIRD. This adds
+only 10% demand with 175 or 190 vehicles and 50% demand with 750 or 800
+vehicles, on the same three dates. All 12 runs use 600 seconds, 60% detour
+and the phase-two repositioning settings. No existing results are overwritten.
+
+```bash
+"$P" -B "$FIRST/mh168/batch.py" wait "$FIRST/mh168" &&
+  "$P" -B "$SECOND/mh18/batch.py" wait "$SECOND/mh18" &&
+  "$P" -B -m studies.decoupled_offer.manhattan.repo_phase3 "$FIRST" "$THIRD/prepared"
+RUN="$THIRD/mh12"
+"$P" -B "$S/batch.py" prepare "$RUN" --host ubuntu --repo "$PWD" --workers 12 --max-workers 12 \
+  --jobs "$THIRD/prepared/jobs.jsonl" --adapter studies/decoupled_offer/manhattan/repo_adapter.py
+"$P" -B "$RUN/batch.py" start "$RUN"
+"$P" -B "$RUN/batch.py" wait "$RUN" &&
+  "$P" -B -m studies.decoupled_offer.manhattan.repo_phase3_analysis "$FIRST" "$SECOND" "$THIRD"
+```
+
+The summary rechecks all 198 runs. Daily rows include six OFF controls,
+while designs contains only the 64 ON configurations. Eligible means at least
+95% mean service, 90% service on the worst day and 65% mean utilization.
+The panel and hourly tables cover only the 14 directly matched designs.
+Pairs hold date, demand sample and fleet constant. Contrasts report 10/60
+minus 10/80, the reverse of the final adjacent change in phase two. Matched
+time and MAE changes are restricted to requests served by both configurations.
+Counts sum over dates, except delta_completed, which is a mean daily change.
+Use timings for resource planning only. Concurrency and profiling coverage
+differ across phases and solver time limits remain enabled.
