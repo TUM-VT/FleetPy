@@ -118,3 +118,32 @@ Use per-day service and utilization to form a frontier within each scale, with n
 external targets. Inspect passenger time, offer errors, cost and stability across
 dates before narrowing the next phase. The two policies vary both limits together.
 No second phase is triggered automatically.
+
+## Manhattan service-constraint comparison (phase two)
+
+Use the same code, inputs and launcher adapter. FIRST is the absolute parent of
+the completed mh168 directory. SECOND is a fresh absolute batch directory.
+The new cases use 20% demand, 320, 350 or 380 vehicles and the original three days.
+All 18 use a 600-second initial wait limit, either 40% or 60% maximum relative
+detour and interruptible AlonsoMoraRepositioning every 900 seconds.
+
+```bash
+"$P" -B "$FIRST/mh168/batch.py" wait "$FIRST/mh168" &&
+  "$P" -B -m studies.decoupled_offer.manhattan.repo_phase2 "$FIRST" "$SECOND/prepared"
+RUN="$SECOND/mh18"
+"$P" -B "$S/batch.py" prepare "$RUN" --host ubuntu --repo "$PWD" --workers 18 --max-workers 18 \
+  --jobs "$SECOND/prepared/jobs.jsonl" --adapter studies/decoupled_offer/manhattan/repo_adapter.py
+"$P" -B "$RUN/batch.py" start "$RUN"
+"$P" -B "$RUN/batch.py" wait "$RUN" &&
+  "$P" -B -m studies.decoupled_offer.manhattan.repo_phase2_analysis "$FIRST" "$SECOND"
+```
+
+The analysis verifies each result and matches phase-one ON cases at 480/40
+and 600/80. Each fleet and day forms one four-policy block. All combinations
+are reported as alternative minus base, with effects on customers served in both
+runs (matched) and customers served in all four (common_four). Count columns
+sum over dates. Means weight each day equally. In summary/designs.csv, frontier
+is relative to this 12-design panel only. The policy label uses minutes and
+percent, while the wait input is in seconds. Daily timing includes output and
+verification. Worker count and the original OFF/ON profiling flag differ across
+runs, so timing changes are descriptive. No cross-scale jobs are generated.
