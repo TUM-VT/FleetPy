@@ -177,3 +177,23 @@ time and MAE changes are restricted to requests served by both configurations.
 Counts sum over dates, except delta_completed, which is a mean daily change.
 Use timings for resource planning only. Concurrency and profiling coverage
 differ across phases and solver time limits remain enabled.
+
+### Selected study cases
+
+The fixed selection in ../scenarios/manhattan_repo_final.csv lists nine
+existing ON runs. It is an index with the original case and request hashes,
+not an additional queue. Use 20% demand and 350 vehicles for the primary
+setting, 10% and 190 for the smaller scale, and 50% and 750 for the larger
+scale. All use 600 seconds and 60% detour. The three filters above apply to
+equal-day means and the minimum daily service rate. Within the tested 10/60
+fleets only one configuration per demand level passes all three filters.
+The 50% case passes narrowly (95.036% daily mean, 94.604% pooled service).
+At that scale 800 vehicles with the same rules give 96.136% pooled service
+but 64.197% mean utilization. With 750 vehicles, 10/80 gives 95.576% pooled
+service and 66.214% mean utilization at a higher common-rider time cost.
+
+The waiting limit is a regular planning parameter. The existing insertion
+fallback can relax it. Measure the actual tail separately. Reuse an entire
+date on one side of any training/evaluation split across all demand scales,
+as demand samples on the same day overlap. The three dates informed case
+selection and are unsuitable as an independent final test of generalization.

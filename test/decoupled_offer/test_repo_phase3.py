@@ -45,3 +45,23 @@ class CrossScaleTest(unittest.TestCase):
             analysis.paired(old, dict(new, initial_sha256="changed"), x, y)
         with self.assertRaisesRegex(ValueError, "identities"):
             analysis.paired(old, new, x, y.assign(time=[1, 2, 5]))
+
+    def test_selected_index(self):
+        import csv
+        import json
+
+        path = phase.search.GRID.with_name("manhattan_repo_final.csv")
+        with path.open(newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        expected = {d["name"]: d for d in phase.selected(60, {10: (190,), 20: (350,), 50: (750,)})}
+        self.assertEqual(len(rows), 9)
+        self.assertEqual({r["scenario_name"] for r in rows}, set(expected))
+        for row in rows:
+            design = expected[row["scenario_name"]]
+            self.assertEqual(row["rq_file_sha256"], design["rq_file_sha256"])
+            self.assertEqual(int(row["expected_requests"]), design["daily_requests"])
+            self.assertEqual(int(row["fleet"]), design["fleet"])
+            self.assertEqual(json.loads(row["op_fleet_composition"]), {"default_vehtype": design["fleet"]})
+            self.assertEqual((row["op_max_wait_time"], row["op_max_detour_time_factor"]), ("600", "60"))
+            self.assertEqual((row["op_repo_method"], row["op_repo_timestep"], row["op_repo_lock"]),
+                             ("AlonsoMoraRepositioning", "900", "False"))
